@@ -274,6 +274,28 @@ export type ApprovalOfficerId =
   | 'treasury'
   | 'hro';
 
+const APPROVAL_OFFICE_IDS: Record<ApprovalOfficerId, number> = {
+  dlrc: 1,
+  pmo: 2,
+  laboratory: 3,
+  ict: 4,
+  ceso: 5,
+  programchair: 6,
+  dean: 7,
+  registrar: 8,
+  ovprel: 9,
+  ovpaa: 10,
+  account: 11,
+  treasury: 12,
+  hro: 13,
+};
+
+export const getClearanceOfficeIdForRole = (role: string | undefined): number | undefined => {
+  const normalizedRole = role === 'program_chair' ? 'programchair' : role;
+  if (!normalizedRole || !isApprovalOfficer(normalizedRole)) return undefined;
+  return APPROVAL_OFFICE_IDS[normalizedRole as ApprovalOfficerId];
+};
+
 export const isFacultyLikeRole = (role: string | undefined): boolean => {
   return role === 'faculty' || role === 'program_chair' || role === 'programchair';
 };

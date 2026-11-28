@@ -3,19 +3,32 @@
 import { useState, useEffect, useMemo } from 'react';
 import { RouteGuard } from '@/components/RouteGuard';
 import { clearanceService } from '@/services/clearanceService';
-import { Clearance } from '@/types/clearance';
+import { Clearance, ClearanceCategory } from '@/types/clearance';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { CheckCircle2, FileText, Loader2, Search, Check, X, Clock, MessageSquare, Trash2 } from 'lucide-react';
+import { CheckCircle2, FileText, Loader2, Search, Check, X, MessageSquare, Trash2 } from 'lucide-react';
 import { StoredUser } from '@/lib/stringUtils';
 import { toast } from '@/lib/toast';
 import { PopupDialog } from '@/components/ui/popup-dialog';
 import { ClearanceRequirementsPanel } from '@/components/ClearanceRequirementsPanel';
+import { FileDecisionChecklist } from '@/components/clearance/FileDecisionChecklist';
+import {
+  createClearanceReviewFiles,
+  getClearanceDecisionSummary,
+  validateClearanceFileDecision,
+} from '@/lib/clearanceReview';
+import type { ClearanceFileReviewDecision } from '@/types/clearance';
 
 const PROGRAM_CHAIR_OFFICE_NAME = 'Program Chair';
 type ClearanceStatusFilter = 'all' | 'approved' | 'rejected' | 'pending';
+type DecisionConfirmation = {
+  record: Clearance;
+  status: 'approved' | 'rejected';
+  fileDecisions: ClearanceFileReviewDecision[];
+  overallRemarks: string;
+};
 
 export default function ProgramChairApprovalsPage() {
   return (
@@ -28,6 +41,7 @@ export default function ProgramChairApprovalsPage() {
 function ProgramChairApprovalsContent() {
   const [records, setRecords] = useState<Clearance[]>([]);
   const [offices, setOffices] = useState<{ id: string; name: string }[]>([]);
+  const [clearanceRequirements, setClearanceRequirements] = useState<ClearanceCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [yearFilter, setYearFilter] = useState('all');
@@ -36,10 +50,31 @@ function ProgramChairApprovalsContent() {
   const [currentUser, setCurrentUser] = useState<StoredUser | null>(null);
   const [remarkRecord, setRemarkRecord] = useState<Clearance | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<Clearance | null>(null);
+  const [fileDecisions, setFileDecisions] = useState<Record<string, ClearanceFileReviewDecision>>({});
+  const [fileRemarkErrors, setFileRemarkErrors] = useState<Record<string, string>>({});
+  const [overallRemarks, setOverallRemarks] = useState('');
+  const [decisionConfirmation, setDecisionConfirmation] = useState<DecisionConfirmation | null>(null);
   const [remarkText, setRemarkText] = useState('');
   const [remarkSaving, setRemarkSaving] = useState(false);
-  const [rejectionPrompt, setRejectionPrompt] = useState<{ record: Clearance; reason: string } | null>(null);
   const [deleteReminder, setDeleteReminder] = useState<{ record: Clearance; noteId: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void clearanceService.getCategories()
+      .then((data) => {
+        if (active) setClearanceRequirements(data as ClearanceCategory[]);
+      })
+      .catch((error) => {
+        toast({
+          title: 'Requirements unavailable',
+          description: error instanceof Error ? error.message : 'Could not load clearance requirements.',
+          type: 'error',
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadData = async (actor?: StoredUser | null) => {
     setLoading(true);
@@ -104,29 +139,48 @@ function ProgramChairApprovalsContent() {
     return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [records]);
 
-  const handleDecision = async (record: Clearance, decision: 'approved' | 'rejected' | 'pending') => {
-    if (!currentUser) return;
-    if (!record.id) return;
+  const getCurrentReviewFiles = (record: Clearance) =>
+    createClearanceReviewFiles(record, clearanceRequirements).map((file) => ({
+      ...file,
+      ...fileDecisions[file.fileId],
+    }));
 
-    if (decision === 'rejected') {
-      setRejectionPrompt({ record, reason: '' });
-      return;
-    }
-    await saveDecision(record, decision);
+  const selectedReviewFiles = selectedRecord ? getCurrentReviewFiles(selectedRecord) : [];
+  const selectedDecisionSummary = getClearanceDecisionSummary(selectedReviewFiles);
+
+  const openClearanceReview = (record: Clearance) => {
+    const files = createClearanceReviewFiles(record, clearanceRequirements);
+    setFileDecisions(Object.fromEntries(files.map(({ fileId, status, remark }) => [
+      fileId,
+      { fileId, status, remark },
+    ])));
+    setFileRemarkErrors({});
+    setOverallRemarks(record.additionalNotes || '');
+    setSelectedRecord(record);
   };
 
-  const saveDecision = async (record: Clearance, decision: 'approved' | 'rejected' | 'pending', reason?: string) => {
+  const saveDecision = async (
+    record: Clearance,
+    decision: 'approved' | 'rejected',
+    review: { fileDecisions: ClearanceFileReviewDecision[]; overallRemarks: string }
+  ) => {
     if (!currentUser) return;
 
     setActionLoadingId(record.id);
     try {
-      const reviewerId = currentUser.supabase_id || String(currentUser.id || '');
-      await clearanceService.updateStatus(record.id, decision, reason, reviewerId, currentUser.full_name, currentUser.role);
+      const reviewerId = currentUser.id != null ? String(currentUser.id) : undefined;
+      await clearanceService.updateStatus(
+        record.id,
+        decision,
+        undefined,
+        reviewerId,
+        currentUser.full_name,
+        currentUser.role,
+        review
+      );
       await loadData();
 
-      let toastType: 'success' | 'error' | 'info' = 'info';
-      if (decision === 'approved') toastType = 'success';
-      else if (decision === 'rejected') toastType = 'error';
+      const toastType = decision === 'approved' ? 'success' : 'error';
 
       toast({ title: 'Decision Saved', description: `Record ${decision}.`, type: toastType });
     } catch (err) {
@@ -138,6 +192,67 @@ function ProgramChairApprovalsContent() {
     } finally {
       setActionLoadingId(null);
     }
+  };
+
+  const requestFinalDecision = (decision: 'approved' | 'rejected') => {
+    if (!selectedRecord) return;
+    const files = getCurrentReviewFiles(selectedRecord).map(({ fileId, status, remark }) => ({
+      fileId,
+      status,
+      remark,
+    }));
+    const validationError = validateClearanceFileDecision(decision, files);
+    if (validationError) {
+      const errors = decision === 'rejected'
+        ? Object.fromEntries(files
+          .filter((file) => file.status === 'rejected' && !file.remark.trim())
+          .map((file) => [file.fileId, 'Add a remark before rejecting this file.']))
+        : {};
+      setFileRemarkErrors(errors);
+      return;
+    }
+
+    setFileRemarkErrors({});
+    setDecisionConfirmation({
+      record: selectedRecord,
+      status: decision,
+      fileDecisions: files,
+      overallRemarks,
+    });
+  };
+
+  const confirmFinalDecision = async () => {
+    if (!decisionConfirmation) return;
+    const confirmation = decisionConfirmation;
+    setDecisionConfirmation(null);
+    setSelectedRecord(null);
+    await saveDecision(confirmation.record, confirmation.status, {
+      fileDecisions: confirmation.fileDecisions,
+      overallRemarks: confirmation.overallRemarks,
+    });
+  };
+
+  const updateFileDecision = (fileId: string, status: 'pending' | 'approved' | 'rejected') => {
+    setFileDecisions((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] || { fileId, status: 'pending', remark: '' }),
+        status,
+        remark: status === 'rejected' ? current[fileId]?.remark || '' : '',
+      },
+    }));
+    setFileRemarkErrors((current) => ({ ...current, [fileId]: '' }));
+  };
+
+  const updateFileRemark = (fileId: string, remark: string) => {
+    setFileDecisions((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] || { fileId, status: 'rejected', remark: '' }),
+        remark,
+      },
+    }));
+    if (remark.trim()) setFileRemarkErrors((current) => ({ ...current, [fileId]: '' }));
   };
 
   const handleAddRemark = async () => {
@@ -239,7 +354,7 @@ function ProgramChairApprovalsContent() {
       <TableRow
         key={record.id}
         className="cursor-pointer hover:bg-slate-50"
-        onClick={() => setSelectedRecord(record)}
+        onClick={() => openClearanceReview(record)}
       >
         <TableCell>
           <div className="flex items-start justify-between gap-4">
@@ -250,7 +365,7 @@ function ProgramChairApprovalsContent() {
                 className="text-left font-semibold text-slate-800 underline-offset-4 hover:text-red-700 hover:underline"
                 onClick={(event) => {
                   event.stopPropagation();
-                  setSelectedRecord(record);
+                  openClearanceReview(record);
                 }}
               >
                 {record.employeeName}
@@ -312,25 +427,38 @@ function ProgramChairApprovalsContent() {
           </div>
         </DialogContent>
       </Dialog>
-      <PopupDialog
-        open={Boolean(rejectionPrompt)}
-        onOpenChange={(open) => !open && setRejectionPrompt(null)}
-        title="Reject clearance"
-        description="Provide the reason this faculty clearance needs to be corrected before approval."
-        confirmLabel="Reject clearance"
-        destructive
-        prompt
-        required
-        value={rejectionPrompt?.reason ?? ''}
-        onValueChange={(reason) => rejectionPrompt && setRejectionPrompt({ ...rejectionPrompt, reason })}
-        placeholder="Enter rejection reason"
-        onConfirm={() => {
-          if (!rejectionPrompt) return;
-          const { record, reason } = rejectionPrompt;
-          setRejectionPrompt(null);
-          void saveDecision(record, 'rejected', reason.trim());
-        }}
-      />
+      <Dialog
+        open={Boolean(decisionConfirmation)}
+        onOpenChange={(open) => !open && setDecisionConfirmation(null)}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Confirm {decisionConfirmation?.status === 'rejected' ? 'rejection' : 'approval'}
+            </DialogTitle>
+            <DialogDescription>
+              {decisionConfirmation?.status === 'rejected'
+                ? `Reject ${decisionConfirmation.record.employeeName}'s clearance? The rejected files and remarks will be sent to the faculty member.`
+                : `Approve ${decisionConfirmation?.record.employeeName}'s clearance?`}
+            </DialogDescription>
+          </DialogHeader>
+          {decisionConfirmation?.overallRemarks && (
+            <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-700">
+              Overall remarks: {decisionConfirmation.overallRemarks}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDecisionConfirmation(null)}>Cancel</Button>
+            <Button
+              type="button"
+              variant={decisionConfirmation?.status === 'rejected' ? 'destructive' : 'default'}
+              onClick={() => void confirmFinalDecision()}
+            >
+              Confirm {decisionConfirmation?.status === 'rejected' ? 'rejection' : 'approval'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <PopupDialog
         open={Boolean(deleteReminder)}
         onOpenChange={(open) => !open && setDeleteReminder(null)}
@@ -341,7 +469,11 @@ function ProgramChairApprovalsContent() {
         onConfirm={() => void deleteReminderNote()}
       />
 
-      <Dialog open={Boolean(selectedRecord)} onOpenChange={(open) => !open && setSelectedRecord(null)}>
+      <Dialog open={Boolean(selectedRecord)} onOpenChange={(open) => {
+        if (!open) {
+          setSelectedRecord(null);
+        }
+      }}>
         <DialogContent className="max-h-[90vh] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="break-words">{selectedRecord?.requiredDocument}</DialogTitle>
@@ -382,36 +514,29 @@ function ProgramChairApprovalsContent() {
               )}
 
               <div className="min-w-0 space-y-2">
-                <h3 className="text-sm font-semibold text-slate-900">Uploaded files</h3>
-                {selectedRecord.filePath || selectedRecord.attachments?.length ? (
-                  <div className="min-w-0 space-y-2">
-                    {selectedRecord.filePath && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="flex w-full max-w-full min-w-0 justify-start overflow-hidden text-left"
-                        onClick={() => void handleOpenFile(selectedRecord.filePath!, selectedRecord.originalFilename || 'Submitted document')}
-                        title={selectedRecord.originalFilename || 'Submitted document'}
-                      >
-                        <FileText className="mr-2 h-4 w-4 shrink-0 text-red-600" />
-                        <span className="block w-0 min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{selectedRecord.originalFilename || 'Submitted document'}</span>
-                      </Button>
-                    )}
-                    {selectedRecord.attachments?.map((attachment) => (
-                      <Button
-                        key={attachment.id}
-                        type="button"
-                        variant="outline"
-                        className="flex w-full max-w-full min-w-0 justify-start overflow-hidden text-left"
-                        onClick={() => void handleOpenFile(attachment.filePath, attachment.originalFilename)}
-                        title={attachment.originalFilename}
-                      >
-                        <FileText className="mr-2 h-4 w-4 shrink-0 text-red-600" />
-                        <span className="block w-0 min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{attachment.originalFilename}</span>
-                      </Button>
-                    ))}
-                  </div>
-                ) : <p className="text-sm text-slate-500">No files uploaded yet.</p>}
+                <h3 className="text-sm font-semibold text-slate-900">Submission checklist</h3>
+                {selectedReviewFiles.length > 0
+                  ? <FileDecisionChecklist
+                    files={selectedReviewFiles}
+                    remarkErrors={fileRemarkErrors}
+                    disabled={selectedRecord.status === 'approved' || selectedRecord.status === 'rejected'}
+                    onDecisionChange={updateFileDecision}
+                    onRemarkChange={updateFileRemark}
+                    onOpenFile={(path, filename) => void handleOpenFile(path, filename)}
+                  />
+                  : <p className="text-sm text-slate-500">No files submitted.</p>}
+                <div className="space-y-1">
+                  <label htmlFor="overall-clearance-remarks" className="text-sm font-medium text-slate-700">
+                    Overall remarks (optional)
+                  </label>
+                  <textarea
+                    id="overall-clearance-remarks"
+                    className="min-h-20 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-red-600/40"
+                    value={overallRemarks}
+                    onChange={(event) => setOverallRemarks(event.target.value)}
+                    disabled={selectedRecord.status === 'approved' || selectedRecord.status === 'rejected'}
+                  />
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -435,15 +560,17 @@ function ProgramChairApprovalsContent() {
               <Button type="button" variant="outline" onClick={() => { setRemarkRecord(selectedRecord); setRemarkText(''); setSelectedRecord(null); }}>
                 <MessageSquare className="mr-2 h-4 w-4" />Remarks
               </Button>
-              <Button type="button" variant="destructive" disabled={selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'rejected'); }}>
+              <Button type="button" variant="destructive" disabled={!selectedDecisionSummary.hasRejected || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => requestFinalDecision('rejected')}>
                 <X className="mr-2 h-4 w-4" />Reject
               </Button>
-              <Button type="button" className="bg-emerald-600 hover:bg-emerald-700" disabled={selectedRecord.status === 'approved' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'approved'); }}>
+              <div className="flex flex-col items-end gap-1">
+                <span className="text-xs text-slate-500">
+                  {selectedDecisionSummary.approvedCount} of {selectedDecisionSummary.total} files approved
+                </span>
+                <Button type="button" className="bg-emerald-600 hover:bg-emerald-700" disabled={!selectedDecisionSummary.allApproved || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => requestFinalDecision('approved')}>
                 <Check className="mr-2 h-4 w-4" />Approve
-              </Button>
-              <Button type="button" variant="outline" disabled={selectedRecord.status === 'pending' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'pending'); }}>
-                <Clock className="mr-2 h-4 w-4" />Pending
-              </Button>
+                </Button>
+              </div>
             </DialogFooter>
           )}
         </DialogContent>

@@ -152,10 +152,14 @@ export function Sidebar({ user, notificationState, collapsed = false, onToggle }
   const primaryLinks = links.filter((link) => !ACCOUNT_LABELS.has(link.label));
   const accountLinks = links.filter((link) => ACCOUNT_LABELS.has(link.label));
 
-  const handleLogout = () => {
-    authService.logout();
-    localStorage.removeItem('user');
-    router.push('/login');
+  const handleLogout = async () => {
+    try {
+      await authService.logout();
+    } catch (error) {
+      console.error('Could not clear the server session', error);
+    } finally {
+      router.push('/login');
+    }
   };
 
   const getNotificationCount = (link: SidebarLink) => {

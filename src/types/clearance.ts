@@ -17,6 +17,8 @@ export interface Clearance {
   officeId?: string;
   originalFilename?: string;
   filePath?: string;
+  fileReviewStatus?: 'pending' | 'approved' | 'rejected';
+  fileReviewRemark?: string;
   attachments?: ClearanceAttachment[];
   notes?: ClearanceNote[];
 }
@@ -28,6 +30,14 @@ export interface ClearanceAttachment {
   filePath: string;
   uploadedAt?: string;
   requirementId?: string;
+  reviewStatus?: 'pending' | 'approved' | 'rejected';
+  reviewRemark?: string;
+}
+
+export interface ClearanceFileReviewDecision {
+  fileId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  remark: string;
 }
 
 export interface ClearanceNote {

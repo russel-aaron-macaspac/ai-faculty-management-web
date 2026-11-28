@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { clearanceService } from '@/services/clearanceService';
@@ -13,30 +13,21 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
-import { UploadCloud, CheckCircle2, AlertTriangle, FileText, Loader2, Search, Check, X, Clock, Users, ClipboardCheck, ShieldCheck, MessageSquare, Trash2, Printer, Download } from 'lucide-react';
+import { UploadCloud, CheckCircle2, AlertTriangle, FileText, Loader2, Search, Check, X, Users, ClipboardCheck, ShieldCheck, MessageSquare, Trash2, Printer, Download } from 'lucide-react';
 import { FACULTY_REQUIRED_OFFICES, hasApprovedOtherOfficeClearances, isHumanResourcesOffice } from '@/lib/clearanceOffices';
-import { isApprovalOfficer, getClearancePageInfo, getRequiredOfficeForOfficer } from '@/lib/roleConfig';
+import { getClearanceOfficeIdForRole, isApprovalOfficer, getClearancePageInfo, getRequiredOfficeForOfficer } from '@/lib/roleConfig';
 import { StoredUser, normalize } from '@/lib/stringUtils';
 import { toast } from '@/lib/toast';
 import { PopupDialog } from '@/components/ui/popup-dialog';
 import { ClearanceRequirementsPanel } from '@/components/ClearanceRequirementsPanel';
 import { AcademicClearanceForm, ClearanceFormRow } from '@/components/AcademicClearanceForm';
-
-const OFFICER_OFFICE_MAP: Record<string, number> = {
-  dlrc:         1,
-  pmo:          2,
-  laboratory:   3,
-  ict:          4,
-  ceso:         5,
-  programchair: 6,
-  dean:         7,
-  registrar:    8,
-  ovprel:       9,
-  ovpaa:        10,
-  account:      11,
-  treasury:     12,
-  hro:          13,
-};
+import { FileDecisionChecklist } from '@/components/clearance/FileDecisionChecklist';
+import {
+  createClearanceReviewFiles,
+  getClearanceDecisionSummary,
+  validateClearanceFileDecision,
+} from '@/lib/clearanceReview';
+import type { ClearanceFileReviewDecision } from '@/types/clearance';
 
 type FacultyStepRecord = Clearance & {
   _isRequiredPlaceholder?: boolean;
@@ -54,6 +45,12 @@ type AdminFacultyProgress = {
 };
 
 type ClearanceStatusFilter = 'all' | 'approved' | 'rejected' | 'pending';
+type DecisionConfirmation = {
+  record: Clearance;
+  status: 'approved' | 'rejected';
+  fileDecisions: ClearanceFileReviewDecision[];
+  overallRemarks: string;
+};
 
 function matchesClearanceFilters(record: Clearance, yearFilter: string, statusFilter: ClearanceStatusFilter) {
   const matchesYear = yearFilter === 'all' || record.submissionDate?.startsWith(yearFilter) === true;
@@ -80,6 +77,13 @@ export default function ClearancePage() {
   const [uploadError, setUploadError] = useState('');
   const [remarkRecord, setRemarkRecord] = useState<Clearance | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<Clearance | null>(null);
+  const [fileDecisions, setFileDecisions] = useState<Record<string, ClearanceFileReviewDecision>>({});
+  const [fileRemarkErrors, setFileRemarkErrors] = useState<Record<string, string>>({});
+  const [overallRemarks, setOverallRemarks] = useState('');
+  const [decisionConfirmation, setDecisionConfirmation] = useState<DecisionConfirmation | null>(null);
+  const [reuploadTarget, setReuploadTarget] = useState<{ recordId: string; fileId: string } | null>(null);
+  const [reuploadingFileId, setReuploadingFileId] = useState<string | null>(null);
+  const reuploadInputRef = useRef<HTMLInputElement>(null);
   const [selectedFaculty, setSelectedFaculty] = useState<AdminFacultyProgress | null>(null);
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
   const [shouldPrintAfterPreviewClose, setShouldPrintAfterPreviewClose] = useState(false);
@@ -91,7 +95,6 @@ export default function ClearancePage() {
   const [semester] = useState(() => (new Date().getMonth() >= 5 ? '1st Semester' : '2nd Semester'));
   const [remarkText, setRemarkText] = useState('');
   const [remarkSaving, setRemarkSaving] = useState(false);
-  const [rejectionPrompt, setRejectionPrompt] = useState<{ record: Clearance; reason: string } | null>(null);
   const [deleteReminder, setDeleteReminder] = useState<{ record: Clearance; noteId: string } | null>(null);
   const requestedDocumentId = searchParams.get('documentId');
 
@@ -150,6 +153,12 @@ export default function ClearancePage() {
       item.attachments?.some((attachment) => String(attachment.requirementId) === requirementId)
     );
     if (!officeRecord) return 'not submitted';
+    const attachment = officeRecord.attachments?.find((item) =>
+      String(item.requirementId) === requirementId
+    );
+    if (attachment?.reviewStatus === 'approved') return 'approved';
+    if (attachment?.reviewStatus === 'rejected') return 'rejected';
+    if (attachment?.reviewStatus === 'pending') return 'submitted';
     if (officeRecord.status === 'approved') return 'approved';
     if (officeRecord.status === 'rejected') return 'rejected';
     return 'submitted';
@@ -162,13 +171,55 @@ export default function ClearancePage() {
     .flatMap((item) => item.attachments ?? [])
     .find((attachment) => String(attachment.requirementId) === requirementId);
 
-  const getOfficeId = (role?: string): string | undefined => {
-    if (!role) return undefined;
-    const id = OFFICER_OFFICE_MAP[role];
-    return id === undefined ? undefined : String(id);
+  const getCurrentReviewFiles = (record: Clearance) =>
+    createClearanceReviewFiles(record, requirements).map((file) => ({
+      ...file,
+      ...fileDecisions[file.fileId],
+    }));
+
+  const selectedReviewFiles = selectedRecord ? getCurrentReviewFiles(selectedRecord) : [];
+  const selectedDecisionSummary = getClearanceDecisionSummary(selectedReviewFiles);
+
+  const openClearanceReview = useCallback((record: Clearance) => {
+    const files = createClearanceReviewFiles(record, requirements);
+    setFileDecisions(Object.fromEntries(files.map(({ fileId, status, remark }) => [
+      fileId,
+      { fileId, status, remark },
+    ])));
+    setFileRemarkErrors({});
+    setOverallRemarks(record.additionalNotes || '');
+    setSelectedRecord(record);
+  }, [requirements]);
+
+  const updateFileDecision = (fileId: string, status: 'pending' | 'approved' | 'rejected') => {
+    setFileDecisions((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] || { fileId, status: 'pending', remark: '' }),
+        status,
+        remark: status === 'rejected' ? current[fileId]?.remark || '' : '',
+      },
+    }));
+    setFileRemarkErrors((current) => ({ ...current, [fileId]: '' }));
   };
 
-  const loadData = async (userOrRole?: StoredUser | string) => {
+  const updateFileRemark = (fileId: string, remark: string) => {
+    setFileDecisions((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] || { fileId, status: 'rejected', remark: '' }),
+        remark,
+      },
+    }));
+    if (remark.trim()) setFileRemarkErrors((current) => ({ ...current, [fileId]: '' }));
+  };
+
+  const getOfficeId = useCallback((role?: string): string | undefined => {
+    const id = getClearanceOfficeIdForRole(role);
+    return id === undefined ? undefined : String(id);
+  }, []);
+
+  const loadData = useCallback(async (userOrRole?: StoredUser | string) => {
     setLoading(true);
     let role: string | undefined;
     let user: StoredUser | undefined;
@@ -200,7 +251,7 @@ export default function ClearancePage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [getOfficeId]);
 
   useEffect(() => {
     void Promise.all([clearanceService.getOffices(), clearanceService.getCategories()])
@@ -225,8 +276,8 @@ export default function ClearancePage() {
   useEffect(() => {
     if (!requestedDocumentId || records.length === 0) return;
     const requestedRecord = records.find((record) => record.id === requestedDocumentId);
-    if (requestedRecord) setSelectedRecord(requestedRecord);
-  }, [records, requestedDocumentId]);
+    if (requestedRecord) openClearanceReview(requestedRecord);
+  }, [records, requestedDocumentId, openClearanceReview]);
 
   useEffect(() => {
     const raw = localStorage.getItem('user');
@@ -238,7 +289,7 @@ export default function ClearancePage() {
     } catch {
       // ignore
     }
-  }, []);
+  }, [loadData]);
 
   const handleUpload = async (event: { preventDefault: () => void }) => {
     event.preventDefault();
@@ -385,13 +436,18 @@ export default function ClearancePage() {
 
     return [...knownFaculty, ...submittedFaculty].map((faculty) => {
       const memberRecords = recordsByFaculty.get(faculty.id) ?? [];
+      const latestRecordForOffice = (office: string) =>
+        memberRecords.find((record) => normalize(record.requiredDocument) === normalize(office));
       const approved = monitoredOffices.filter((office) =>
-        memberRecords.some((record) => normalize(record.requiredDocument) === normalize(office) && record.status === 'approved')
+        latestRecordForOffice(office)?.status === 'approved'
       ).length;
-      const submitted = monitoredOffices.filter((office) =>
-        memberRecords.some((record) => normalize(record.requiredDocument) === normalize(office))
+      const submitted = monitoredOffices.filter((office) => {
+        const latestRecord = latestRecordForOffice(office);
+        return latestRecord !== undefined && latestRecord.status !== 'rejected';
+      }).length;
+      const rejected = monitoredOffices.filter((office) =>
+        latestRecordForOffice(office)?.status === 'rejected'
       ).length;
-      const rejected = memberRecords.filter((record) => record.status === 'rejected').length;
 
       return {
         ...faculty,
@@ -412,15 +468,20 @@ export default function ClearancePage() {
     const submitted = adminFacultyProgress.reduce((sum, faculty) => sum + faculty.submitted, 0);
     const approved = adminFacultyProgress.reduce((sum, faculty) => sum + faculty.approved, 0);
     const rejected = adminFacultyProgress.reduce((sum, faculty) => sum + faculty.rejected, 0);
+    const fullySubmittedFaculty = adminFacultyProgress.filter(
+      (faculty) => faculty.submitted === monitoredOffices.length
+    ).length;
     const officeProgress = monitoredOffices.map((office) => {
       const approvedForOffice = adminFacultyProgress.filter((faculty) =>
-        faculty.records.some((record) => normalize(record.requiredDocument) === normalize(office) && record.status === 'approved')
+        faculty.records.find((record) => normalize(record.requiredDocument) === normalize(office))?.status === 'approved'
       ).length;
       return { office, approved: approvedForOffice, total: adminFacultyProgress.length };
     });
 
     return {
       faculty: adminFacultyProgress.length,
+      fullySubmittedFaculty,
+      incompleteFaculty: adminFacultyProgress.length - fullySubmittedFaculty,
       submitted,
       approved,
       rejected,
@@ -488,18 +549,11 @@ export default function ClearancePage() {
     return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [records]);
 
-  const handleDecision = async (record: Clearance, decision: 'approved' | 'rejected' | 'pending') => {
-    if (!currentUser) return;
-    if (!record.id) return;
-
-    if (decision === 'rejected') {
-      setRejectionPrompt({ record, reason: '' });
-      return;
-    }
-    await saveDecision(record, decision);
-  };
-
-  const saveDecision = async (record: Clearance, decision: 'approved' | 'rejected' | 'pending', reason?: string) => {
+  const saveDecision = async (
+    record: Clearance,
+    decision: 'approved' | 'rejected',
+    review: { fileDecisions: ClearanceFileReviewDecision[]; overallRemarks: string }
+  ) => {
     if (!currentUser) return;
     // reviewed_by is an integer column (matches users.user_id), not a uuid,
     // so always send the numeric id here — never supabase_id.
@@ -507,20 +561,61 @@ export default function ClearancePage() {
 
     setActionLoadingId(record.id);
     try {
-      await clearanceService.updateStatus(record.id, decision, reason, reviewerId, currentUser.full_name, currentUser.role);
+      await clearanceService.updateStatus(
+        record.id,
+        decision,
+        undefined,
+        reviewerId,
+        currentUser.full_name,
+        currentUser.role,
+        review
+      );
       await loadData(currentUser);
-      let toastType: 'success' | 'error' | 'info' = 'info';
-      if (decision === 'approved') {
-        toastType = 'success';
-      } else if (decision === 'rejected') {
-        toastType = 'error';
-      }
+      const toastType = decision === 'approved' ? 'success' : 'error';
       toast({ title: 'Decision Saved', description: `Record ${decision}.`, type: toastType });
     } catch (err) {
       toast({ title: 'Decision Failed', description: err instanceof Error ? err.message : 'Could not update status.', type: 'error' });
     } finally {
       setActionLoadingId(null);
     }
+  };
+
+  const requestFinalDecision = (decision: 'approved' | 'rejected') => {
+    if (!selectedRecord) return;
+    const files = getCurrentReviewFiles(selectedRecord).map(({ fileId, status, remark }) => ({
+      fileId,
+      status,
+      remark,
+    }));
+    const validationError = validateClearanceFileDecision(decision, files);
+    if (validationError) {
+      const errors = decision === 'rejected'
+        ? Object.fromEntries(files
+          .filter((file) => file.status === 'rejected' && !file.remark.trim())
+          .map((file) => [file.fileId, 'Add a remark before rejecting this file.']))
+        : {};
+      setFileRemarkErrors(errors);
+      return;
+    }
+
+    setFileRemarkErrors({});
+    setDecisionConfirmation({
+      record: selectedRecord,
+      status: decision,
+      fileDecisions: files,
+      overallRemarks,
+    });
+  };
+
+  const confirmFinalDecision = async () => {
+    if (!decisionConfirmation) return;
+    const confirmation = decisionConfirmation;
+    setDecisionConfirmation(null);
+    setSelectedRecord(null);
+    await saveDecision(confirmation.record, confirmation.status, {
+      fileDecisions: confirmation.fileDecisions,
+      overallRemarks: confirmation.overallRemarks,
+    });
   };
 
   const handleAddRemark = async () => {
@@ -570,6 +665,71 @@ export default function ClearancePage() {
     } catch (error) {
       toast({ title: 'Document unavailable', description: `${filename}: ${error instanceof Error ? error.message : 'Could not open the document.'}`, type: 'error' });
     }
+  };
+
+  const handleRejectedFileReupload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    const target = reuploadTarget;
+    event.target.value = '';
+    if (!file || !target) return;
+
+    setReuploadingFileId(target.fileId);
+    try {
+      const replacement = await clearanceService.replaceFile(target.recordId, target.fileId, file);
+      const updateRecord = (record: Clearance) => {
+        if (record.id !== target.recordId) return record;
+        if (target.fileId === 'primary') {
+          return {
+            ...record,
+            originalFilename: replacement.originalFilename,
+            filePath: replacement.filePath,
+            fileReviewStatus: 'pending' as const,
+            fileReviewRemark: undefined,
+            status: 'pending' as const,
+            rejectionReason: undefined,
+            validationWarning: undefined,
+          };
+        }
+
+        return {
+          ...record,
+          attachments: record.attachments?.map((attachment) => attachment.id === target.fileId
+            ? {
+              ...attachment,
+              originalFilename: replacement.originalFilename,
+              filePath: replacement.filePath,
+              reviewStatus: 'pending' as const,
+              reviewRemark: undefined,
+            }
+            : attachment),
+          status: 'pending' as const,
+          rejectionReason: undefined,
+          validationWarning: undefined,
+        };
+      };
+
+      setRecords((current) => current.map(updateRecord));
+      setSelectedRecord((current) => current ? updateRecord(current) : current);
+      toast({
+        title: 'File resubmitted',
+        description: 'This file is pending review. Other file decisions were left unchanged.',
+        type: 'success',
+      });
+    } catch (error) {
+      toast({
+        title: 'Re-upload failed',
+        description: error instanceof Error ? error.message : 'Could not replace the rejected file.',
+        type: 'error',
+      });
+    } finally {
+      setReuploadingFileId(null);
+      setReuploadTarget(null);
+    }
+  };
+
+  const requestRejectedFileReupload = (recordId: string, fileId: string) => {
+    setReuploadTarget({ recordId, fileId });
+    reuploadInputRef.current?.click();
   };
 
   const handlePrintClearance = () => {
@@ -785,18 +945,18 @@ export default function ClearancePage() {
       <TableRow
         key={record.id}
         className={canReviewFaculty || isFacultyUser ? 'cursor-pointer hover:bg-slate-50' : ''}
-        onClick={() => (canReviewFaculty || isFacultyUser) && setSelectedRecord(record)}
+        onClick={() => (canReviewFaculty || isFacultyUser) && openClearanceReview(record)}
       >
         <TableCell>
           <div className="flex items-start justify-between gap-4">
             <div className="text-sm font-medium flex items-center gap-2">
               <FileText className="h-4 w-4 text-slate-400" />
               {canReviewFaculty ? (
-                <button type="button" className="text-left font-semibold text-slate-800 underline-offset-4 hover:text-red-700 hover:underline" onClick={() => setSelectedRecord(record)}>
+                <button type="button" className="text-left font-semibold text-slate-800 underline-offset-4 hover:text-red-700 hover:underline" onClick={() => openClearanceReview(record)}>
                   {record.employeeName}
                 </button>
               ) : (
-                <button type="button" className="text-left text-slate-800 underline-offset-4 hover:text-red-700 hover:underline" onClick={() => setSelectedRecord(record)}>
+                <button type="button" className="text-left text-slate-800 underline-offset-4 hover:text-red-700 hover:underline" onClick={() => openClearanceReview(record)}>
                   {record.requiredDocument}
                 </button>
               )}
@@ -938,11 +1098,39 @@ export default function ClearancePage() {
                   </div>
                 )}
 
-                {(isFacultyUser || canReviewFaculty) && (() => {
+                {isFacultyUser && selectedReviewFiles.some((file) => file.status === 'rejected') && (
+                  <section className="space-y-3 rounded-lg border border-rose-200 bg-rose-50 p-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-rose-900">Rejected files to replace</h3>
+                      <p className="mt-1 text-xs text-rose-800">Each rejected file needs to be re-uploaded separately.</p>
+                    </div>
+                    {selectedReviewFiles.filter((file) => file.status === 'rejected').map((file) => (
+                      <div key={file.fileId} className="flex flex-col gap-3 rounded-md border border-rose-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900">{file.subject}</p>
+                          <p className="truncate text-xs text-slate-600">{file.filename}</p>
+                          <p className="mt-1 text-sm text-rose-800"><span className="font-medium">Checker&apos;s remark:</span> {file.remark || 'No remark provided.'}</p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="shrink-0"
+                          disabled={reuploadingFileId === file.fileId}
+                          onClick={() => requestRejectedFileReupload(selectedRecord.id, file.fileId)}
+                        >
+                          {reuploadingFileId === file.fileId
+                            ? <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            : <UploadCloud className="mr-2 h-4 w-4" />}
+                          Re-upload file
+                        </Button>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {isFacultyUser && (() => {
                   const managingOfficeName = getManagingOfficeName(selectedRecord);
                   const officeRequirements = getRequirementsForOfficeName(managingOfficeName);
-                  if (officeRequirements.length === 0) return null;
-
                   const facultyRecords = records.filter((item) =>
                     normalize(item.employeeName) === normalize(selectedRecord.employeeName)
                     || (selectedRecord.employeeId && item.employeeId === selectedRecord.employeeId)
@@ -950,14 +1138,23 @@ export default function ClearancePage() {
                   const submittedCount = officeRequirements.filter((requirement) =>
                     getRequirementAttachment(String(requirement.id), facultyRecords)
                   ).length;
+                  const officeRequirementIds = new Set(officeRequirements.map((requirement) => String(requirement.id)));
+                  const otherAttachments = (selectedRecord.attachments ?? []).filter((attachment) =>
+                    !attachment.requirementId || !officeRequirementIds.has(String(attachment.requirementId))
+                  );
+                  const primaryFilePath = selectedRecord.filePath;
+                  const hasPrimaryFile = Boolean(primaryFilePath);
+                  if (officeRequirements.length === 0 && !hasPrimaryFile && otherAttachments.length === 0) return null;
 
                   return (
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
                       <div>
-                        <h3 className="text-sm font-semibold text-amber-900">{managingOfficeName} requirements</h3>
-                        <p className="mt-1 text-xs text-amber-800">
-                          {submittedCount} submitted · {officeRequirements.length - submittedCount} not submitted
-                        </p>
+                        <h3 className="text-sm font-semibold text-amber-900">Submission checklist</h3>
+                        {officeRequirements.length > 0 && (
+                          <p className="mt-1 text-xs text-amber-800">
+                            {submittedCount} of {officeRequirements.length} requirements submitted for {managingOfficeName}
+                          </p>
+                        )}
                       </div>
                       <div className="mt-3 space-y-2">
                         {officeRequirements.map((requirement) => {
@@ -965,26 +1162,33 @@ export default function ClearancePage() {
                           const requirementAttachment = getRequirementAttachment(String(requirement.id), facultyRecords);
                           return (
                             <div key={requirement.id} className="flex items-start justify-between gap-3 rounded-md border border-amber-100 bg-white px-3 py-3">
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-slate-800">{requirement.name}</p>
-                                {requirement.description && (
-                                  <p className="mt-0.5 text-xs text-slate-500">{requirement.description}</p>
-                                )}
-                                {requirementAttachment && (
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="mt-2 max-w-full justify-start"
-                                    onClick={() => void handleOpenFile(
-                                      requirementAttachment.filePath,
-                                      requirementAttachment.originalFilename
-                                    )}
-                                  >
-                                    <FileText className="mr-2 h-3.5 w-3.5 shrink-0 text-red-600" />
-                                    <span className="truncate">{requirementAttachment.originalFilename}</span>
-                                  </Button>
-                                )}
+                              <div className="flex min-w-0 items-start gap-2">
+                                <span aria-hidden="true" className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                  requirementAttachment ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white'
+                                }`}>
+                                  {requirementAttachment && <Check className="h-3 w-3" />}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-slate-800">{requirement.name}</p>
+                                  {requirement.description && (
+                                    <p className="mt-0.5 text-xs text-slate-500">{requirement.description}</p>
+                                  )}
+                                  {requirementAttachment && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="mt-2 max-w-full justify-start"
+                                      onClick={() => void handleOpenFile(
+                                        requirementAttachment.filePath,
+                                        requirementAttachment.originalFilename
+                                      )}
+                                    >
+                                      <FileText className="mr-2 h-3.5 w-3.5 shrink-0 text-red-600" />
+                                      <span className="truncate">{requirementAttachment.originalFilename}</span>
+                                    </Button>
+                                  )}
+                                </div>
                               </div>
                               <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${
                                 requirementStatus === 'approved'
@@ -1007,9 +1211,76 @@ export default function ClearancePage() {
                           );
                         })}
                       </div>
+                      {(hasPrimaryFile || otherAttachments.length > 0) && (
+                        <div className="mt-4 border-t border-amber-200 pt-3">
+                          <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-900">Other files sent</h4>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {primaryFilePath && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="max-w-full justify-start bg-white"
+                                onClick={() => void handleOpenFile(
+                                  primaryFilePath,
+                                  selectedRecord.originalFilename || 'Clearance document'
+                                )}
+                              >
+                                <FileText className="mr-2 h-3.5 w-3.5 shrink-0 text-red-600" />
+                                <span className="truncate">{selectedRecord.originalFilename || 'Clearance document'}</span>
+                              </Button>
+                            )}
+                            {otherAttachments.map((attachment) => (
+                              <Button
+                                key={attachment.id}
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="max-w-full justify-start bg-white"
+                                onClick={() => void handleOpenFile(attachment.filePath, attachment.originalFilename)}
+                              >
+                                <FileText className="mr-2 h-3.5 w-3.5 shrink-0 text-red-600" />
+                                <span className="truncate">{attachment.originalFilename}</span>
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
+
+                {canReviewFaculty && (
+                  <section className="space-y-3 rounded-lg border border-slate-200 p-4">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">File-by-file decisions</h3>
+                      <p className="mt-1 text-xs text-slate-500">Choose a decision for each submitted file. Rejected files require a remark.</p>
+                    </div>
+                    {selectedReviewFiles.length > 0 ? (
+                      <FileDecisionChecklist
+                        files={selectedReviewFiles}
+                        remarkErrors={fileRemarkErrors}
+                        disabled={selectedRecord.status === 'approved' || selectedRecord.status === 'rejected'}
+                        onDecisionChange={updateFileDecision}
+                        onRemarkChange={updateFileRemark}
+                        onOpenFile={(filePath, filename) => void handleOpenFile(filePath, filename)}
+                      />
+                    ) : (
+                      <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-600">No files have been submitted for review.</p>
+                    )}
+                    <div className="space-y-1">
+                      <label htmlFor="clearance-overall-remarks" className="text-sm font-medium text-slate-700">Overall remarks (optional)</label>
+                      <textarea
+                        id="clearance-overall-remarks"
+                        className="min-h-20 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-red-600/40"
+                        value={overallRemarks}
+                        onChange={(event) => setOverallRemarks(event.target.value)}
+                        disabled={selectedRecord.status === 'approved' || selectedRecord.status === 'rejected'}
+                        placeholder="Optional notes about this clearance."
+                      />
+                    </div>
+                  </section>
+                )}
 
                 <div className="min-w-0 space-y-2">
                   {isFacultyUser && (() => {
@@ -1032,13 +1303,78 @@ export default function ClearancePage() {
               </div>
             )}
             {selectedRecord && (
-              <DialogFooter>
+              <DialogFooter className="flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-end">
                 {canReviewFaculty && <Button type="button" variant="outline" onClick={() => { setRemarkRecord(selectedRecord); setRemarkText(''); setSelectedRecord(null); }}><MessageSquare className="mr-2 h-4 w-4" />Remarks</Button>}
-                {canReviewFaculty && <Button type="button" variant="destructive" disabled={selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'rejected'); }}><X className="mr-2 h-4 w-4" />Reject</Button>}
-                {canReviewFaculty && <Button type="button" disabled={selectedRecord.status === 'approved' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'approved'); }}><Check className="mr-2 h-4 w-4" />Approve</Button>}
-                {canReviewFaculty && <Button type="button" variant="outline" disabled={selectedRecord.status === 'pending' || actionLoadingId === selectedRecord.id} onClick={() => { setSelectedRecord(null); void handleDecision(selectedRecord, 'pending'); }}><Clock className="mr-2 h-4 w-4" />Pending</Button>}
+                {canReviewFaculty && (
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={!selectedDecisionSummary.hasRejected || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id}
+                      onClick={() => requestFinalDecision('rejected')}
+                    >
+                      <X className="mr-2 h-4 w-4" />Reject
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={!selectedDecisionSummary.allApproved || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id}
+                      onClick={() => requestFinalDecision('approved')}
+                    >
+                      <Check className="mr-2 h-4 w-4" />Approve
+                    </Button>
+                    <span className="w-full text-right text-xs text-slate-500 sm:w-auto">
+                      {selectedDecisionSummary.approvedCount} of {selectedDecisionSummary.total} files approved
+                    </span>
+                  </div>
+                )}
               </DialogFooter>
             )}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={Boolean(decisionConfirmation)} onOpenChange={(open) => !open && setDecisionConfirmation(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                Confirm {decisionConfirmation?.status === 'approved' ? 'approval' : 'rejection'}
+              </DialogTitle>
+              <DialogDescription>
+                {decisionConfirmation?.status === 'approved'
+                  ? 'All submitted files will be marked approved and this clearance will be finalized.'
+                  : 'This clearance will be rejected. The faculty member will see each rejected file and its remark.'}
+              </DialogDescription>
+            </DialogHeader>
+            {decisionConfirmation?.status === 'rejected' && (
+              <div className="rounded-md bg-rose-50 p-3 text-sm text-rose-900">
+                <p className="font-medium">Rejected files</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {decisionConfirmation.fileDecisions
+                    .filter((file) => file.status === 'rejected')
+                    .map((file) => (
+                      <li key={file.fileId}>
+                        {(() => {
+                          const reviewFile = createClearanceReviewFiles(decisionConfirmation.record, requirements)
+                            .find((item) => item.fileId === file.fileId);
+                          return reviewFile
+                            ? `${reviewFile.subject} - ${reviewFile.filename}`
+                            : 'Submitted file';
+                        })()}
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setDecisionConfirmation(null)}>Cancel</Button>
+              <Button
+                type="button"
+                variant={decisionConfirmation?.status === 'rejected' ? 'destructive' : 'default'}
+                disabled={!decisionConfirmation || actionLoadingId === decisionConfirmation.record.id}
+                onClick={() => void confirmFinalDecision()}
+              >
+                {decisionConfirmation?.status === 'approved' ? 'Confirm approval' : 'Confirm rejection'}
+              </Button>
+            </div>
           </DialogContent>
         </Dialog>
 
@@ -1086,7 +1422,9 @@ export default function ClearancePage() {
                         String(requirement.officeId) === String(office.id)
                         || normalize(requirement.officeName || '') === normalize(office.name)
                       );
-                      const status = record ? getStatusLabel(record.status) : 'not submitted';
+                      const status = record
+                        ? record.status === 'approved' ? 'Complete' : getStatusLabel(record.status)
+                        : 'not submitted';
                       const statusClass = record
                         ? getStatusClass(record.status)
                         : 'bg-slate-100 text-slate-600';
@@ -1099,7 +1437,7 @@ export default function ClearancePage() {
                           onClick={() => {
                             if (record) {
                               setSelectedFaculty(null);
-                              setSelectedRecord(record);
+                              openClearanceReview(record);
                             }
                           }}
                         >
@@ -1143,6 +1481,14 @@ export default function ClearancePage() {
             </div>
           </DialogContent>
         </Dialog>
+        <input
+          ref={reuploadInputRef}
+          type="file"
+          className="hidden"
+          accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+          onChange={handleRejectedFileReupload}
+          aria-label="Select replacement file"
+        />
       </div>
 
       {isFacultyUser && facultyProgress && (
@@ -1198,8 +1544,10 @@ export default function ClearancePage() {
 
       {currentUser?.role === 'admin' && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
             <Card><CardContent className="flex items-center gap-3 p-5"><Users className="h-8 w-8 text-slate-500" /><div><p className="text-sm text-slate-500">Faculty monitored</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.faculty}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-5"><ClipboardCheck className="h-8 w-8 text-emerald-600" /><div><p className="text-sm text-slate-500">Checklists fully submitted</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.fullySubmittedFaculty}</p></div></CardContent></Card>
+            <Card><CardContent className="flex items-center gap-3 p-5"><AlertTriangle className="h-8 w-8 text-amber-600" /><div><p className="text-sm text-slate-500">Checklists incomplete</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.incompleteFaculty}</p></div></CardContent></Card>
             <Card><CardContent className="flex items-center gap-3 p-5"><ClipboardCheck className="h-8 w-8 text-[#D4A017]" /><div><p className="text-sm text-slate-500">Submission progress</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.submissionPercent}%</p></div></CardContent></Card>
             <Card><CardContent className="flex items-center gap-3 p-5"><ShieldCheck className="h-8 w-8 text-emerald-600" /><div><p className="text-sm text-slate-500">Requirements completed</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.completionPercent}%</p></div></CardContent></Card>
             <Card><CardContent className="flex items-center gap-3 p-5"><AlertTriangle className="h-8 w-8 text-rose-500" /><div><p className="text-sm text-slate-500">Needs resubmission</p><p className="text-2xl font-semibold text-slate-900">{adminOverview.rejected}</p></div></CardContent></Card>
@@ -1282,25 +1630,6 @@ export default function ClearancePage() {
         <AcademicClearanceForm {...clearanceFormProps} className="printable-clearance-content" />
       </section>
     )}
-    <PopupDialog
-      open={Boolean(rejectionPrompt)}
-      onOpenChange={(open) => !open && setRejectionPrompt(null)}
-      title="Reject clearance"
-      description="Provide the reason this faculty clearance needs to be corrected before approval."
-      confirmLabel="Reject clearance"
-      destructive
-      prompt
-      required
-      value={rejectionPrompt?.reason ?? ''}
-      onValueChange={(reason) => rejectionPrompt && setRejectionPrompt({ ...rejectionPrompt, reason })}
-      placeholder="Enter rejection reason"
-      onConfirm={() => {
-        if (!rejectionPrompt) return;
-        const { record, reason } = rejectionPrompt;
-        setRejectionPrompt(null);
-        void saveDecision(record, 'rejected', reason.trim());
-      }}
-    />
     <PopupDialog
       open={Boolean(deleteReminder)}
       onOpenChange={(open) => !open && setDeleteReminder(null)}

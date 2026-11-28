@@ -51,8 +51,12 @@ export const authService = {
     return data as LoginResponse;
   },
 
-  logout(): void {
-    if (typeof window !== "undefined") {
+  async logout(): Promise<void> {
+    if (typeof window === "undefined") return;
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Could not clear the server session.");
+    } finally {
       localStorage.removeItem("user");
     }
   },

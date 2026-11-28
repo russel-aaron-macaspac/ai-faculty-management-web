@@ -5,6 +5,10 @@ import { recordClearanceAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { resolveUserDisplayName } from "@/lib/userDisplay";
 import {
+  getAuthenticatedClearanceAccount,
+} from "@/lib/auth/clearanceReviewSession";
+import { getClearanceOfficeIdForRole } from "@/lib/roleConfig";
+import {
   HUMAN_RESOURCES_OFFICE,
   hasApprovedOtherOfficeClearances,
   isHumanResourcesOffice,
@@ -15,8 +19,11 @@ const SELECT_FIELDS = `
   status,
   submitted_at,
   rejection_reason,
+  additional_notes,
   original_filename,
   file_path,
+  file_review_status,
+  file_review_remark,
   user:users!clearances_user_id_fkey (
     user_id,
     first_name,
@@ -49,8 +56,11 @@ function formatRow(d) {
                          ? d.submitted_at.split("T")[0]
                          : null,
     validationWarning: d.rejection_reason ?? null,
+    additionalNotes:   d.additional_notes ?? null,
     originalFilename:  d.original_filename ?? null,
     filePath:          d.file_path ?? null,
+    fileReviewStatus:  d.file_review_status ?? "pending",
+    fileReviewRemark:  d.file_review_remark ?? null,
   };
 }
 
@@ -60,18 +70,40 @@ export async function GET(request) {
     const { searchParams } = new URL(request.url);
     const userId = searchParams.get("userId");
     const officeId = searchParams.get("officeId");
-    const actorId = searchParams.get("actorId");
-    const actorRole = searchParams.get("actorRole");
-    let scopedSupabaseIds = [];
-    let scopedNumericIds = [];
+    const account = await getAuthenticatedClearanceAccount(request, supabase);
+    if (account.error) {
+      return NextResponse.json({ error: account.error }, { status: account.status });
+    }
+
+    const { user, role } = account;
+    const isAdmin = role === "admin";
+    const isFaculty = role === "faculty";
+    const reviewerOfficeId = isAdmin ? undefined : getClearanceOfficeIdForRole(role);
+    if (!isAdmin && !isFaculty && reviewerOfficeId === undefined) {
+      return NextResponse.json({ error: "Clearance access denied" }, { status: 403 });
+    }
+    if (
+      reviewerOfficeId !== undefined
+      && officeId
+      && String(officeId) !== String(reviewerOfficeId)
+    ) {
+      return NextResponse.json({ error: "This checker cannot view another office's clearances" }, { status: 403 });
+    }
 
     let query = supabase
       .from("clearances")
       .select(SELECT_FIELDS)
       .order("document_id", { ascending: false });
 
-    if (actorRole === "program_chair") {
-      const scope = await getDepartmentScope(supabase, actorId, actorRole);
+    if (isFaculty) {
+      if (!user.supabase_id) return NextResponse.json({ data: [] });
+      query = query.eq("user_id", user.supabase_id);
+    } else if (reviewerOfficeId !== undefined) {
+      query = query.eq("office_id", reviewerOfficeId);
+    }
+
+    if (role === "program_chair") {
+      const scope = await getDepartmentScope(supabase, user.supabase_id, role);
       if (scope.departmentId == null) {
         return NextResponse.json({ data: [] });
       }
@@ -89,29 +121,22 @@ export async function GET(request) {
         );
       }
 
-      scopedSupabaseIds = (departmentUsers || [])
+      const scopedSupabaseIds = (departmentUsers || [])
         .map((entry) => entry?.supabase_id)
         .filter((value) => typeof value === "string" && value.trim() !== "");
 
-      scopedNumericIds = (departmentUsers || [])
-        .map((entry) => entry?.user_id)
-        .filter((value) => value != null)
-        .map((value) => String(value));
-
-      const scopedUserIds = scopedSupabaseIds.length > 0 ? scopedSupabaseIds : scopedNumericIds;
-
-      if (scopedUserIds.length === 0) {
+      if (scopedSupabaseIds.length === 0) {
         return NextResponse.json({ data: [] });
       }
 
-      query = query.in("user_id", scopedUserIds);
+      query = query.in("user_id", scopedSupabaseIds);
     }
 
-    if (userId) {
+    if (userId && !isFaculty) {
       query = query.eq("user_id", userId);
     }
 
-    if (officeId) {
+    if (officeId && (isAdmin || isFaculty)) {
       query = query.eq("office_id", officeId);
     }
 
@@ -125,30 +150,7 @@ export async function GET(request) {
       );
     }
 
-    let scopedData = data || [];
-
-    if (
-      actorRole === "program_chair" &&
-      scopedData.length === 0 &&
-      !userId &&
-      scopedSupabaseIds.length > 0 &&
-      scopedNumericIds.length > 0
-    ) {
-      let fallbackQuery = supabase
-        .from("clearances")
-        .select(SELECT_FIELDS)
-        .order("document_id", { ascending: false })
-        .in("user_id", scopedNumericIds);
-
-      if (officeId) {
-        fallbackQuery = fallbackQuery.eq("office_id", officeId);
-      }
-
-      const { data: fallbackData, error: fallbackError } = await fallbackQuery;
-      if (!fallbackError && Array.isArray(fallbackData)) {
-        scopedData = fallbackData;
-      }
-    }
+    const scopedData = data || [];
 
     console.log("[CLEARANCES GET SUCCESS] Fetched", scopedData.length, "clearances");
     const clearanceIds = scopedData.map((row) => row.document_id).filter(Boolean);
@@ -175,7 +177,7 @@ export async function GET(request) {
     if (clearanceIds.length > 0) {
       const { data: attachments, error: attachmentsError } = await supabase
         .from("clearance_attachments")
-        .select("attachment_id, clearance_id, original_filename, file_path, uploaded_at")
+        .select("attachment_id, clearance_id, original_filename, file_path, uploaded_at, review_status, review_remark")
         .in("clearance_id", clearanceIds)
         .order("uploaded_at", { ascending: true });
 
@@ -200,6 +202,8 @@ export async function GET(request) {
             requirementId,
             filePath: attachment.file_path,
             uploadedAt: attachment.uploaded_at,
+            reviewStatus: attachment.review_status ?? "pending",
+            reviewRemark: attachment.review_remark ?? null,
           };
           map.set(key, [...(map.get(key) || []), item]);
           return map;
@@ -246,6 +250,8 @@ async function refreshRejectedClearance(supabase, existing, original_filename, f
     .update({
       original_filename: original_filename ?? null,
       file_path: file_path ?? null,
+      file_review_status: "pending",
+      file_review_remark: null,
       status: "pending",
       submitted_at: new Date().toISOString(),
       rejection_reason: null,

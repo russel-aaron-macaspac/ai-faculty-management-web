@@ -1,3 +1,5 @@
+import type { ClearanceFileReviewDecision } from '@/types/clearance';
+
 export const clearanceService = {
   isUuid(value: string) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -148,6 +150,19 @@ export const clearanceService = {
     return json.data || [];
   },
 
+  async replaceFile(clearanceId: string, fileId: string, file: File) {
+    const formData = new FormData();
+    formData.append('files', file);
+    formData.append('replace_file_id', fileId);
+    const res = await fetch(`/api/clearances/${clearanceId}/attachments`, {
+      method: 'POST',
+      body: formData,
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error ?? 'Could not replace the rejected file.');
+    return json.data;
+  },
+
   async addExternalLink(clearanceId: string, link: string, filename = 'External document link', requirementId?: string) {
     const res = await fetch(`/api/clearances/${clearanceId}/attachments`, {
       method: 'POST',
@@ -197,12 +212,21 @@ export const clearanceService = {
     rejectionReason?: string,
     reviewedBy?: string,
     reviewedByName?: string,
-    reviewedByRole?: string
+    reviewedByRole?: string,
+    review?: { fileDecisions: ClearanceFileReviewDecision[]; overallRemarks?: string }
   ) {
     const res = await fetch(`/api/clearances/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, rejectionReason, reviewedBy, reviewedByName, reviewedByRole }),
+      body: JSON.stringify({
+        status,
+        rejectionReason,
+        reviewedBy,
+        reviewedByName,
+        reviewedByRole,
+        fileDecisions: review?.fileDecisions,
+        overallRemarks: review?.overallRemarks,
+      }),
     });
     if (!res.ok) {
       const { error } = await res.json();
@@ -211,11 +235,18 @@ export const clearanceService = {
     return res.json();
   },
 
-  async approveClearance(id: string, remarks: string, reviewedBy: string, reviewedByName: string, reviewedByRole: string) {
+  async approveClearance(
+    id: string,
+    fileDecisions: ClearanceFileReviewDecision[],
+    remarks: string,
+    reviewedBy: string,
+    reviewedByName: string,
+    reviewedByRole: string
+  ) {
     const res = await fetch(`/api/clearances/${id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ remarks, reviewedBy, reviewedByName, reviewedByRole }),
+      body: JSON.stringify({ fileDecisions, remarks, overallRemarks: remarks, reviewedBy, reviewedByName, reviewedByRole }),
     });
     if (!res.ok) {
       const { error } = await res.json();
@@ -224,11 +255,19 @@ export const clearanceService = {
     return res.json();
   },
 
-  async rejectClearance(id: string, rejectionReason: string, reviewedBy: string, reviewedByName: string, reviewedByRole: string) {
+  async rejectClearance(
+    id: string,
+    rejectionReason: string,
+    fileDecisions: ClearanceFileReviewDecision[],
+    reviewedBy: string,
+    reviewedByName: string,
+    reviewedByRole: string,
+    overallRemarks?: string
+  ) {
     const res = await fetch(`/api/clearances/${id}/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rejectionReason, reviewedBy, reviewedByName, reviewedByRole }),
+      body: JSON.stringify({ rejectionReason, fileDecisions, overallRemarks, reviewedBy, reviewedByName, reviewedByRole }),
     });
     if (!res.ok) {
       const { error } = await res.json();

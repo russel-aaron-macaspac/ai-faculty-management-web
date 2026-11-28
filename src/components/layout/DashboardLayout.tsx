@@ -7,6 +7,7 @@ import { User } from '@/types/user';
 import { useClearanceNotifications } from '@/hooks/useClearanceNotifications';
 import { useRouter } from 'next/navigation';
 import { Skeleton } from '@/components/ui/skeleton';
+import { authService } from '@/services/authService';
 
 export function DashboardLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const [user, setUser] = useState<User | null>(null);
@@ -20,6 +21,9 @@ export function DashboardLayout({ children }: Readonly<{ children: React.ReactNo
     const userStr = localStorage.getItem('user');
 
     if (!userStr) {
+      void authService.logout().catch((error) => {
+        console.error('Could not clear the server session', error);
+      });
       router.push('/login');
       setLoading(false);
       return;
@@ -34,7 +38,9 @@ export function DashboardLayout({ children }: Readonly<{ children: React.ReactNo
       setUser(parsedUser);
     } catch (error) {
       console.error('Invalid stored user session', error);
-      localStorage.removeItem('user');
+      void authService.logout().catch((logoutError) => {
+        console.error('Could not clear the server session', logoutError);
+      });
       router.push('/login');
     }
 

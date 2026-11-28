@@ -2,6 +2,11 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { normalizeApprovalOfficerRole } from '@/lib/roleConfig';
+import {
+  CLEARANCE_SESSION_COOKIE,
+  clearanceSessionCookieOptions,
+  createClearanceSessionToken,
+} from "@/lib/auth/clearanceReviewSession";
 
 export async function POST(request) {
   try {
@@ -73,7 +78,7 @@ export async function POST(request) {
       ? await supabase.from('departments').select('name').eq('department_id', user.department_id).maybeSingle()
       : { data: null };
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       user: {
         id: user.user_id,
         supabase_id: user.supabase_id,
@@ -89,6 +94,12 @@ export async function POST(request) {
         mustChangePassword,
       },
     });
+    response.cookies.set(
+      CLEARANCE_SESSION_COOKIE,
+      createClearanceSessionToken(user.user_id),
+      clearanceSessionCookieOptions()
+    );
+    return response;
   } catch (err) {
     console.error("[LOGIN ERROR]", err);
     return NextResponse.json(

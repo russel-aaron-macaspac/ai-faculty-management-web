@@ -1,14 +1,19 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { notifyAllUsers } from "@/lib/notifications";
+import { validateClearanceFileDecision } from "@/lib/clearanceReview";
+import { authorizeClearanceReviewer } from "@/lib/auth/clearanceReviewSession";
 
 const SELECT_FIELDS = `
   document_id,
   status,
   submitted_at,
   rejection_reason,
+  additional_notes,
   original_filename,
   file_path,
+  file_review_status,
+  file_review_remark,
   user:users!clearances_user_id_fkey (
     user_id,
     first_name,
@@ -43,20 +48,40 @@ function formatRow(d) {
     validationWarning: d.rejection_reason ?? null,
     originalFilename:  d.original_filename ?? null,
     filePath:          d.file_path ?? null,
+    fileReviewStatus:  d.file_review_status ?? "pending",
+    fileReviewRemark:  d.file_review_remark ?? null,
+    additionalNotes:   d.additional_notes ?? null,
   };
 }
 
-// reviewed_by is an integer column (matches users.user_id), not a uuid.
-function isInteger(value) {
-  return /^-?\d+$/.test(String(value ?? "").trim());
+function getAttachmentFilename(value) {
+  if (typeof value !== "string" || !value.startsWith("requirement:")) return value || "Submitted file";
+  const separatorIndex = value.indexOf("|");
+  return separatorIndex < 0 ? value : value.slice(separatorIndex + 1);
 }
 
 export async function PATCH(request, { params }) {
   try {
     const supabase = createSupabaseAdminClient();
     const { id } = await params;
+    const reviewerAuthorization = await authorizeClearanceReviewer(request, supabase, id);
+    if (reviewerAuthorization.error) {
+      return NextResponse.json(
+        { error: reviewerAuthorization.error },
+        { status: reviewerAuthorization.status }
+      );
+    }
+    const reviewer = reviewerAuthorization;
     const body = await request.json();
-    const { status, rejectionReason, reviewedBy, reviewedByName, reviewedByRole } = body;
+    const {
+      status,
+      rejectionReason,
+      fileDecisions,
+      overallRemarks,
+    } = body;
+    let decisionFiles = [];
+    let rejectedFiles = [];
+    let rollbackFileReviews = null;
 
     if (!status) {
       return NextResponse.json(
@@ -74,25 +99,138 @@ export async function PATCH(request, { params }) {
     }
 
     if (status === "rejected" && !rejectionReason) {
-      return NextResponse.json(
-        { error: "rejectionReason is required when rejecting a document" },
-        { status: 400 }
-      );
+      if (!Array.isArray(fileDecisions)) {
+        return NextResponse.json({ error: "File decisions are required" }, { status: 400 });
+      }
+    }
+
+    if (status === "approved" || status === "rejected") {
+      const { data: clearance, error: clearanceError } = await supabase
+        .from("clearances")
+        .select("document_id, original_filename, file_path, file_review_status, file_review_remark")
+        .eq("document_id", id)
+        .maybeSingle();
+
+      if (clearanceError) {
+        console.error("[CLEARANCES REVIEW LOOKUP ERROR]", clearanceError);
+        return NextResponse.json({ error: "Could not load clearance files" }, { status: 500 });
+      }
+      if (!clearance) return NextResponse.json({ error: "Clearance not found" }, { status: 404 });
+
+      const { data: attachments, error: attachmentsError } = await supabase
+        .from("clearance_attachments")
+        .select("attachment_id, original_filename, review_status, review_remark")
+        .eq("clearance_id", id);
+
+      if (attachmentsError) {
+        console.error("[CLEARANCES REVIEW ATTACHMENTS ERROR]", attachmentsError);
+        return NextResponse.json({ error: "Could not load clearance attachments" }, { status: 500 });
+      }
+
+      const actualFiles = [
+        ...(clearance.file_path ? [{
+          fileId: "primary",
+          filename: clearance.original_filename || "Submitted document",
+          previousStatus: clearance.file_review_status || "pending",
+          previousRemark: clearance.file_review_remark || null,
+        }] : []),
+        ...(attachments || []).map((attachment) => ({
+          fileId: String(attachment.attachment_id),
+          filename: getAttachmentFilename(attachment.original_filename),
+          previousStatus: attachment.review_status || "pending",
+          previousRemark: attachment.review_remark || null,
+        })),
+      ];
+
+      if (!Array.isArray(fileDecisions) || fileDecisions.length !== actualFiles.length) {
+        return NextResponse.json({ error: "A decision is required for every submitted file" }, { status: 422 });
+      }
+
+      const expectedIds = new Set(actualFiles.map((file) => file.fileId));
+      const receivedIds = fileDecisions.map((file) => String(file?.fileId ?? ""));
+      if (
+        fileDecisions.some((file) => !file || typeof file.fileId !== "string")
+        ||
+        new Set(receivedIds).size !== actualFiles.length
+        || receivedIds.some((fileId) => !expectedIds.has(fileId))
+      ) {
+        return NextResponse.json({ error: "File decisions do not match the submitted files" }, { status: 422 });
+      }
+      if (fileDecisions.some((file) =>
+        !["pending", "approved", "rejected"].includes(file.status)
+        || (file.remark !== undefined && typeof file.remark !== "string")
+      )) {
+        return NextResponse.json({ error: "Each file decision must have a valid status and remark" }, { status: 422 });
+      }
+
+      decisionFiles = fileDecisions.map((file) => ({
+        fileId: String(file.fileId),
+        status: file.status,
+        remark: typeof file.remark === "string" ? file.remark : "",
+        filename: actualFiles.find((actualFile) => actualFile.fileId === String(file.fileId))?.filename || "Submitted file",
+      }));
+      const validationError = validateClearanceFileDecision(status, decisionFiles);
+      if (validationError) return NextResponse.json({ error: validationError }, { status: 422 });
+
+      rejectedFiles = decisionFiles.filter((file) => file.status === "rejected");
+      const updatedFileIds = [];
+      const restoreFileReviews = async () => {
+        for (const fileId of updatedFileIds.reverse()) {
+          const previous = actualFiles.find((file) => file.fileId === fileId);
+          if (!previous) continue;
+          const values = fileId === "primary"
+            ? { file_review_status: previous.previousStatus, file_review_remark: previous.previousRemark }
+            : { review_status: previous.previousStatus, review_remark: previous.previousRemark };
+          const result = fileId === "primary"
+            ? await supabase.from("clearances").update(values).eq("document_id", id)
+            : await supabase.from("clearance_attachments").update(values)
+              .eq("attachment_id", fileId).eq("clearance_id", id);
+          if (result.error) {
+            console.error("[CLEARANCES FILE REVIEW ROLLBACK ERROR]", result.error);
+          }
+        }
+      };
+      rollbackFileReviews = restoreFileReviews;
+
+      for (const file of decisionFiles) {
+        const values = {
+          ...(file.fileId === "primary"
+            ? { file_review_status: file.status, file_review_remark: file.status === "rejected" ? file.remark.trim() : null }
+            : { review_status: file.status, review_remark: file.status === "rejected" ? file.remark.trim() : null }),
+        };
+        const result = file.fileId === "primary"
+          ? await supabase.from("clearances").update(values).eq("document_id", id)
+          : await supabase.from("clearance_attachments").update(values)
+            .eq("attachment_id", file.fileId).eq("clearance_id", id);
+
+        if (result.error) {
+          console.error("[CLEARANCES FILE REVIEW UPDATE ERROR]", result.error);
+          await restoreFileReviews();
+          return NextResponse.json({ error: "Failed to save file decisions" }, { status: 500 });
+        }
+        updatedFileIds.push(file.fileId);
+      }
     }
 
     const { error: updateError } = await supabase
       .from("clearances")
       .update({
         status,
-        rejection_reason: status === "rejected" ? rejectionReason : null,
-        reviewed_by:      isInteger(reviewedBy) ? Number(reviewedBy) : null,
+        rejection_reason: status === "rejected"
+          ? rejectedFiles.map((file) => `${file.filename}: ${file.remark.trim()}`).join("\n")
+          : null,
+        reviewed_by:      reviewer.user.user_id,
         reviewed_at:      new Date().toISOString(),
         updated_at:       new Date().toISOString(),
+        ...(status === "approved" || status === "rejected"
+          ? { additional_notes: overallRemarks?.trim() || null }
+          : {}),
       })
       .eq("document_id", id);
 
     if (updateError) {
       console.error("[CLEARANCES PATCH ERROR]", updateError);
+      if (rollbackFileReviews) await rollbackFileReviews();
       return NextResponse.json(
         {
           error: "Failed to update clearance status",
@@ -110,9 +248,17 @@ export async function PATCH(request, { params }) {
         .insert({
           clearance_id: id,
           action: status,
-          performed_by: reviewedByName ?? reviewedBy ?? null,
-          performer_role: reviewedByRole ?? null,
-          details: JSON.stringify(rejectionReason || `${status === "approved" ? "Clearance approved" : "Clearance rejected"}${reviewedByName ? ` by ${reviewedByName}` : ""}`),
+          performed_by: reviewer.fullName || String(reviewer.user.user_id),
+          performer_role: reviewer.role,
+          details: JSON.stringify({
+            overallRemarks: overallRemarks?.trim() || null,
+            fileDecisions: decisionFiles.map(({ fileId, filename, status: fileStatus, remark }) => ({
+              fileId,
+              filename,
+              status: fileStatus,
+              remark: remark.trim() || null,
+            })),
+          }),
           created_at: new Date().toISOString(),
         });
 
@@ -136,7 +282,9 @@ export async function PATCH(request, { params }) {
     const clearanceNumber = String(row.document_id);
     await notifyAllUsers(supabase, {
       title: "Clearance updated",
-      message: `Clearance #${clearanceNumber} status changed to ${status}${reviewedByName ? ` by ${reviewedByName}` : ""}.`,
+      message: status === "rejected"
+        ? `Clearance #${clearanceNumber} was rejected${reviewer.fullName ? ` by ${reviewer.fullName}` : ""}. Rejected files: ${rejectedFiles.map((file) => `${file.filename}: ${file.remark.trim()}`).join("; ")}`
+        : `Clearance #${clearanceNumber} status changed to ${status}${reviewer.fullName ? ` by ${reviewer.fullName}` : ""}.`,
       type: status === "approved"
         ? "clearance_approved"
         : status === "rejected"

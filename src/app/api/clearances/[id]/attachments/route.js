@@ -1,5 +1,6 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { resetClearanceFileForReupload } from "@/lib/clearanceReview";
 
 function encodeRequirementFilename(requirementId, filename) {
   return requirementId ? `requirement:${requirementId}|${filename}` : filename;
@@ -23,6 +24,7 @@ export async function POST(request, { params }) {
     let externalLink = null;
     let externalFilename = "External document link";
     let requirementId = null;
+    let replaceFileId = null;
     if (contentType.includes("application/json")) {
       const body = await request.json();
       externalLink = typeof body?.link === "string" ? body.link.trim() : null;
@@ -41,21 +43,166 @@ export async function POST(request, { params }) {
       files = form.getAll("files").filter((file) => file && typeof file.arrayBuffer === "function");
       const submittedRequirementId = form.get("requirement_id");
       requirementId = typeof submittedRequirementId === "string" ? submittedRequirementId : null;
+      const submittedReplaceFileId = form.get("replace_file_id");
+      replaceFileId = typeof submittedReplaceFileId === "string" ? submittedReplaceFileId : null;
       if (files.length === 0) {
         return NextResponse.json({ error: "No files provided" }, { status: 400 });
+      }
+      if (replaceFileId && files.length !== 1) {
+        return NextResponse.json({ error: "Replace one rejected file at a time" }, { status: 400 });
       }
     }
 
     const supabase = createSupabaseAdminClient();
     const { data: clearance, error: clearanceError } = await supabase
       .from("clearances")
-      .select("document_id, user_id, status")
+      .select("document_id, user_id, status, file_path, original_filename, file_review_status, file_review_remark")
       .eq("document_id", id)
       .maybeSingle();
 
     if (clearanceError || !clearance) {
       return NextResponse.json({ error: "Clearance request not found" }, { status: 404 });
     }
+    if (replaceFileId) {
+      const { data: existingAttachments, error: existingAttachmentsError } = await supabase
+        .from("clearance_attachments")
+        .select("attachment_id, original_filename, file_path, review_status, review_remark")
+        .eq("clearance_id", id);
+
+      if (existingAttachmentsError) {
+        console.error("[CLEARANCE REUPLOAD FILE LOOKUP ERROR]", existingAttachmentsError);
+        return NextResponse.json({ error: "Could not load clearance files" }, { status: 500 });
+      }
+
+      const reviewFiles = [
+        ...(clearance.file_path ? [{
+          fileId: "primary",
+          status: clearance.file_review_status,
+          remark: clearance.file_review_remark,
+        }] : []),
+        ...(existingAttachments || []).map((attachment) => ({
+          fileId: String(attachment.attachment_id),
+          status: attachment.review_status,
+          remark: attachment.review_remark,
+        })),
+      ];
+      const resetReview = resetClearanceFileForReupload(reviewFiles, replaceFileId)
+        .find((review) => review.fileId === replaceFileId);
+      const existingAttachment = replaceFileId === "primary"
+        ? null
+        : (existingAttachments || []).find((attachment) => String(attachment.attachment_id) === replaceFileId);
+
+      if (
+        !resetReview
+        || (replaceFileId === "primary" && clearance.file_review_status !== "rejected")
+        || (replaceFileId !== "primary" && existingAttachment?.review_status !== "rejected")
+      ) {
+        return NextResponse.json({ error: "Only a rejected file can be replaced" }, { status: 409 });
+      }
+
+      const file = files[0];
+      const safeName = (file.name || "upload").replace(/[^a-zA-Z0-9.\-_]/g, "_");
+      const filePath = `uploads/clearances/${String(clearance.user_id)}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
+      const { error: uploadError } = await supabase.storage
+        .from("clearance-files")
+        .upload(filePath, Buffer.from(await file.arrayBuffer()), { contentType: file.type || "application/octet-stream" });
+
+      if (uploadError) {
+        return NextResponse.json({ error: "Failed to store replacement file", details: uploadError.message }, { status: 500 });
+      }
+
+      if (replaceFileId === "primary") {
+        const { error: updateError } = await supabase
+          .from("clearances")
+          .update({
+            original_filename: file.name || safeName,
+            file_path: filePath,
+            file_review_status: resetReview.status,
+            file_review_remark: resetReview.remark || null,
+            status: "pending",
+            rejection_reason: null,
+            submitted_at: new Date().toISOString(),
+          })
+          .eq("document_id", id);
+
+        if (updateError) {
+          await supabase.storage.from("clearance-files").remove([filePath]);
+          return NextResponse.json({ error: "Failed to replace primary file", details: updateError.message }, { status: 500 });
+        }
+
+        if (!/^https?:\/\//i.test(clearance.file_path)) {
+          await supabase.storage.from("clearance-files").remove([clearance.file_path]);
+        }
+        return NextResponse.json({ data: {
+          id: "primary",
+          clearanceId: String(id),
+          originalFilename: file.name || safeName,
+          filePath,
+          reviewStatus: "pending",
+          reviewRemark: null,
+        } });
+      }
+
+      const encodedRequirement = typeof existingAttachment.original_filename === "string"
+        && existingAttachment.original_filename.startsWith("requirement:")
+        ? existingAttachment.original_filename.slice(0, existingAttachment.original_filename.indexOf("|"))
+        : "";
+      const storedFilename = encodedRequirement
+        ? `${encodedRequirement}|${file.name || safeName}`
+        : file.name || safeName;
+      const { error: updateError } = await supabase
+        .from("clearance_attachments")
+        .update({
+          original_filename: storedFilename,
+          file_path: filePath,
+          review_status: resetReview.status,
+          review_remark: resetReview.remark || null,
+        })
+        .eq("attachment_id", replaceFileId)
+        .eq("clearance_id", id);
+
+      if (updateError) {
+        await supabase.storage.from("clearance-files").remove([filePath]);
+        return NextResponse.json({ error: "Failed to replace attachment", details: updateError.message }, { status: 500 });
+      }
+
+      const { error: clearanceUpdateError } = await supabase
+        .from("clearances")
+        .update({ status: "pending", rejection_reason: null, submitted_at: new Date().toISOString() })
+        .eq("document_id", id);
+      if (clearanceUpdateError) {
+        console.error("[CLEARANCE REUPLOAD STATUS UPDATE ERROR]", clearanceUpdateError);
+        const { error: rollbackError } = await supabase
+          .from("clearance_attachments")
+          .update({
+            original_filename: existingAttachment.original_filename,
+            file_path: existingAttachment.file_path,
+            review_status: existingAttachment.review_status,
+            review_remark: existingAttachment.review_remark,
+          })
+          .eq("attachment_id", replaceFileId)
+          .eq("clearance_id", id);
+        if (rollbackError) {
+          console.error("[CLEARANCE REUPLOAD ROLLBACK ERROR]", rollbackError);
+        } else {
+          await supabase.storage.from("clearance-files").remove([filePath]);
+        }
+        return NextResponse.json({ error: "Failed to update clearance after replacing the file" }, { status: 500 });
+      }
+
+      if (!/^https?:\/\//i.test(existingAttachment.file_path)) {
+        await supabase.storage.from("clearance-files").remove([existingAttachment.file_path]);
+      }
+      return NextResponse.json({ data: {
+        id: String(existingAttachment.attachment_id),
+        clearanceId: String(id),
+        originalFilename: file.name || safeName,
+        filePath,
+        reviewStatus: "pending",
+        reviewRemark: null,
+      } });
+    }
+
     if (externalLink) {
       const storedFilename = encodeRequirementFilename(requirementId, externalFilename);
       const { data, error } = await supabase
@@ -93,13 +240,15 @@ export async function POST(request, { params }) {
         clearance_id: Number(id),
         original_filename: encodeRequirementFilename(requirementId, file.name || safeName),
         file_path: filePath,
+        review_status: "pending",
+        review_remark: null,
       });
     }
 
     const { data, error } = await supabase
       .from("clearance_attachments")
       .insert(attachments)
-      .select("attachment_id, clearance_id, original_filename, file_path, uploaded_at");
+      .select("attachment_id, clearance_id, original_filename, file_path, uploaded_at, review_status, review_remark");
 
     if (error) {
       console.error("[CLEARANCE ATTACHMENTS INSERT ERROR]", error);
@@ -116,6 +265,8 @@ export async function POST(request, { params }) {
         requirementId: decoded.requirementId,
         filePath: attachment.file_path,
         uploadedAt: attachment.uploaded_at,
+        reviewStatus: attachment.review_status ?? "pending",
+        reviewRemark: attachment.review_remark ?? null,
       };
     }) });
   } catch (error) {
