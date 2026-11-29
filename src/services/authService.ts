@@ -1,4 +1,19 @@
 import { Role } from '@/types/user';
+import { isAiScheduleStorageKey } from '@/lib/scheduling/generatorPersistence';
+
+// Removes the AI schedule generator's per-user state (last generation, preview, selections) for every user on this browser.
+function clearUserScopedStorage() {
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key && isAiScheduleStorageKey(key)) keys.push(key);
+    }
+    keys.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Storage may be unavailable; nothing to clear.
+  }
+}
 
 export type UserRole = Role;
 export type UserStatus = "active" | "inactive" | "on_leave" | "resigned";
@@ -58,6 +73,7 @@ export const authService = {
       if (!response.ok) throw new Error("Could not clear the server session.");
     } finally {
       localStorage.removeItem("user");
+      clearUserScopedStorage();
     }
   },
 

@@ -26,8 +26,8 @@ export interface Schedule {
   remarks?: string | null;
   subject: {
     id: string;
-    code: string;
-    name: string;
+    code: string | null;
+    name: string | null;
   };
   room: {
     id: string;

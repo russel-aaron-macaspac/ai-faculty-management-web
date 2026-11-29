@@ -157,7 +157,7 @@ function SectionMatrixContent() {
     const grouped = new Map<string, MatrixRow>();
 
     sectionSchedules.forEach((schedule) => {
-      const key = schedule.subjectId || schedule.subject.code;
+      const key = schedule.subjectId || schedule.subject.code || '';
       const existing = grouped.get(key);
       if (existing) {
         existing.meetings.push(schedule);
@@ -166,8 +166,8 @@ function SectionMatrixContent() {
 
       grouped.set(key, {
         subjectId: key,
-        code: schedule.subject.code,
-        name: schedule.subject.name,
+        code: schedule.subject.code || '',
+        name: schedule.subject.name || '',
         units: schedule.units ?? '-',
         meetings: [schedule],
       });

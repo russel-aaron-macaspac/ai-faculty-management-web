@@ -1,13 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { getClearanceOfficeIdForRole, normalizeApprovalOfficerRole } from "@/lib/roleConfig";
+import { getSessionSecret } from "./sessionSecret";
 
 export const CLEARANCE_SESSION_COOKIE = "faculty_management_session";
 const SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
 
 function getSigningKey() {
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!serviceRoleKey) throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY");
-  return createHmac("sha256", serviceRoleKey)
+  return createHmac("sha256", getSessionSecret())
     .update("faculty-management-session-v1")
     .digest();
 }
@@ -91,7 +90,7 @@ export async function getAuthenticatedClearanceAccount(request, supabase) {
 
   const { data: user, error: userError } = await supabase
     .from("users")
-    .select("user_id, supabase_id, email, role, status, approval_status, first_name, middle_name, last_name")
+    .select("user_id, supabase_id, email, role, status, approval_status, department_id, first_name, middle_name, last_name")
     .eq("user_id", Number(claims.userId))
     .maybeSingle();
 

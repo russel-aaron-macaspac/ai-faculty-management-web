@@ -1,5 +1,8 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
+import { buildUnplacedErrorMessage, summarizeUnplaced } from "@/lib/scheduling/unplacedSummary";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ONLINE_ROOM_PATTERN = /online|virtual|remote|tbd|tba/i;
@@ -1033,11 +1036,52 @@ export async function POST(request) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
     const dbStart = Date.now();
     const facultyIds = [...new Set(assignments.map((assignment) => String(assignment.facultyId)))];
-    const { data: faculties, error: facultyError } = await supabase.from("users").select("user_id, supabase_id, first_name, middle_name, last_name, status_of_appointment").in("user_id", facultyIds);
+    const { data: faculties, error: facultyError } = await supabase
+      .from("users")
+      .select("user_id, supabase_id, first_name, middle_name, last_name, status_of_appointment, department_id")
+      .in("user_id", facultyIds);
     if (facultyError) throw facultyError;
     if (faculties?.length !== facultyIds.length) return NextResponse.json({ error: "One or more faculty members were not found or have no Supabase UUID" }, { status: 400 });
+    if (actor.role === "program_chair" && faculties.some((faculty) => String(faculty.department_id) !== String(actor.departmentId))) {
+      return NextResponse.json({ error: "You can only generate schedules for faculty in your department" }, { status: 403 });
+    }
+
+    if (actor.role === "program_chair") {
+      const requestedSubjects = assignments.flatMap((assignment) => assignment.subjects);
+      if (requestedSubjects.some((subject) => subject.subjectId == null)) {
+        return NextResponse.json({ error: "Each subject must belong to your department or be shared" }, { status: 403 });
+      }
+      const subjectIds = [...new Set(requestedSubjects.map((subject) => String(subject.subjectId)))];
+      const { data: scopedSubjects, error: subjectError } = await supabase
+        .from("subjects")
+        .select("id, code, name, department_id")
+        .in("id", subjectIds);
+      if (subjectError) throw subjectError;
+      const subjectById = new Map((scopedSubjects || []).map((subject) => [String(subject.id), subject]));
+      if (requestedSubjects.some((subject) => {
+        const record = subjectById.get(String(subject.subjectId));
+        return !record
+          || !canUseSubjectForSchedule(actor, record.department_id, subject.subjectId)
+          || String(subject.code).trim() !== String(record.code).trim()
+          || String(subject.name).trim() !== String(record.name).trim();
+      })) {
+        return NextResponse.json({ error: "One or more subjects are not available in your department" }, { status: 403 });
+      }
+
+      const { data: departmentSections, error: sectionError } = await supabase
+        .from("sections")
+        .select("name")
+        .eq("department_id", actor.departmentId);
+      if (sectionError) throw sectionError;
+      const sectionNames = (departmentSections || []).map((section) => section.name || "");
+      if (requestedSubjects.some((subject) => normalizeSections(subject).some((section) => !canUseSectionForSchedule(actor, section, sectionNames)))) {
+        return NextResponse.json({ error: "One or more sections are not available in your department" }, { status: 403 });
+      }
+    }
 
     const facultyById = new Map(faculties.map((faculty) => [String(faculty.user_id), faculty]));
     const facultyUuidById = new Map(faculties.map((faculty) => [String(faculty.user_id), faculty.supabase_id]));
@@ -1046,11 +1090,14 @@ export async function POST(request) {
 
     const { data: assignedSchedules, error: assignedSchedulesError } = await supabase
       .from("schedules")
-      .select("subject_id, faculty_id, section, room_id, day, start_time, end_time, room:rooms!schedules_room_id_fkey(name)")
+      .select("subject_id, faculty_id, section, room_id, day, start_time, end_time, room:rooms!schedules_room_id_fkey(name), faculty:users!schedules_faculty_id_fkey(department_id)")
       .neq("status", "rejected");
     if (assignedSchedulesError) throw assignedSchedulesError;
 
-    const assignedFacultyIds = [...new Set((assignedSchedules || []).map((schedule) => String(schedule.faculty_id)).filter(Boolean))];
+    const scopedAssignedSchedules = actor.role === "program_chair"
+      ? (assignedSchedules || []).filter((schedule) => String(schedule.faculty?.department_id) === String(actor.departmentId))
+      : assignedSchedules || [];
+    const assignedFacultyIds = [...new Set(scopedAssignedSchedules.map((schedule) => String(schedule.faculty_id)).filter(Boolean))];
     let assignedFacultyById = new Map();
     if (assignedFacultyIds.length > 0) {
       const { data: assignedFaculty, error: assignedFacultyError } = await supabase
@@ -1067,7 +1114,7 @@ export async function POST(request) {
       facultyId: String(assignment.facultyId),
       subjects: assignment.subjects.map((subject) => {
         const remainingSections = normalizeSections(subject).filter((section) => {
-          const assignedSchedule = (assignedSchedules || []).find((schedule) => (
+          const assignedSchedule = scopedAssignedSchedules.find((schedule) => (
             String(schedule.subject_id) === String(subject.subjectId)
             && scheduleSections(schedule).some((assignedSection) => assignedSection.toLowerCase() === section.toLowerCase())
           ));
@@ -1088,9 +1135,17 @@ export async function POST(request) {
     const availableDays = [...new Set(campusAvailability.map((row) => row.day))];
     let existingSchedules = [];
     if (availableDays.length > 0) {
-      const { data, error } = await supabase.from("schedules").select("faculty_id, room_id, section, day, start_time, end_time, status").in("day", availableDays).neq("status", "rejected");
+      const { data, error } = await supabase
+        .from("schedules")
+        .select("faculty_id, room_id, section, day, start_time, end_time, status, faculty:users!schedules_faculty_id_fkey(department_id)")
+        .in("day", availableDays)
+        .neq("status", "rejected");
       if (error) throw error;
-      existingSchedules = data || [];
+      existingSchedules = (data || []).map((schedule) => (
+        actor.role === "program_chair" && String(schedule.faculty?.department_id) !== String(actor.departmentId)
+          ? { ...schedule, section: null }
+          : schedule
+      ));
     }
 
     const { data: roomsData, error: roomsError } = await supabase.from("rooms").select("id, name, capacity, equipment_type");
@@ -1264,16 +1319,15 @@ export async function POST(request) {
       if (totalRouteTime > 25000) console.warn(`[AI SCHEDULING] Total route time exceeded 25 seconds: ${totalRouteTime}ms.`);
       console.log(`[AI SCHEDULING] Total route time: ${totalRouteTime}ms.`);
       const unplacedItems = recommendationsToReturn.flatMap((recommendation) => recommendation.unplaced);
-      const mainCause = unplacedItems
-        .flatMap((item) => Object.entries(item.diagnostics?.blockedSlots?.counts || {}))
-        .sort((left, right) => right[1] - left[1])[0];
-      const errorMessage = mainCause && mainCause[1] > 0
-        ? `${unplacedItems.length} classes could not be placed. Main cause: ${mainCause[0]} (${mainCause[1]} blocked slot${mainCause[1] === 1 ? "" : "s"}).`
-        : `${unplacedItems.length} classes could not be placed. Main cause: no legal placement matched the faculty availability, room, and section constraints.`;
       return NextResponse.json(
         {
-          error: errorMessage,
-          unavailable: recommendationsToReturn.flatMap((recommendation) => recommendation.unplaced),
+          error: buildUnplacedErrorMessage(unplacedItems),
+          // Kept exactly as before (raw, may contain duplicates across recommendations).
+          unavailable: unplacedItems,
+          // New: one entry per subject + section + faculty, with a dominant cause and plain-language message.
+          unplaced: summarizeUnplaced(unplacedItems),
+          // New: read-only preview of what each recommendation could place. Nothing here is saved.
+          recommendations: recommendationsToReturn,
         },
         { status: 422 }
       );

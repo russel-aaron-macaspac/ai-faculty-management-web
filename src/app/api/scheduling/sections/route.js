@@ -1,5 +1,7 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { getCreateDepartmentId } from "@/lib/scheduling/departmentPolicy";
 
 const DEFAULT_SECTIONS = ["BSIT1A", "BSIT1B", "BSIT2A", "BSIT2B", "BSIT3A", "BSIT3B", "BSIT4A", "BSIT4B"].map((name) => ({ id: name, name }));
 
@@ -17,17 +19,22 @@ function formatSectionName(name) {
   return /^\d[AB]$/i.test(value) ? `BSIT${value.toUpperCase()}` : value;
 }
 
-export async function GET() {
+export async function GET(request) {
   try {
     const supabase = createSupabaseAdminClient();
-    const { data, error } = await supabase
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
+    let sectionQuery = supabase
       .from("sections")
-      .select("id, name")
+      .select("id, name, department_id")
       .order("name", { ascending: true });
+    if (!actor.isAdmin) sectionQuery = sectionQuery.eq("department_id", actor.departmentId);
+    const { data, error } = await sectionQuery;
 
     if (error) {
       if (isMissingSectionsTableError(error)) {
-        return NextResponse.json({ data: DEFAULT_SECTIONS, fallback: true });
+        return NextResponse.json({ data: actor.isAdmin ? DEFAULT_SECTIONS : [], fallback: actor.isAdmin });
       }
 
       console.error("[SECTIONS GET ERROR]", error);
@@ -51,10 +58,31 @@ export async function POST(request) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
+    const requestedDepartmentId = body?.departmentId;
+    const departmentId = getCreateDepartmentId(actor, requestedDepartmentId);
+    if (departmentId == null || (actor.isAdmin && (!Number.isSafeInteger(Number(departmentId)) || Number(departmentId) <= 0))) {
+      return NextResponse.json({ error: "A valid departmentId is required" }, { status: 400 });
+    }
+    if (actor.isAdmin) {
+      const { data: department, error: departmentError } = await supabase
+        .from("departments")
+        .select("department_id")
+        .eq("department_id", Number(departmentId))
+        .maybeSingle();
+      if (departmentError) {
+        console.error("[SECTIONS POST DEPARTMENT LOOKUP ERROR]", departmentError);
+        return NextResponse.json({ error: "Failed to verify department" }, { status: 500 });
+      }
+      if (!department) return NextResponse.json({ error: "Department not found" }, { status: 400 });
+    }
+
     const { data, error } = await supabase
       .from("sections")
-      .insert({ name })
-      .select("id, name")
+      .insert({ name, department_id: Number(departmentId) })
+      .select("id, name, department_id")
       .single();
 
     if (error) {

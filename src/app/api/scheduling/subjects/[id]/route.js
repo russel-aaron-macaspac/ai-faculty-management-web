@@ -1,5 +1,7 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { canManageDepartmentRow } from "@/lib/scheduling/departmentPolicy";
 
 export async function PUT(request, { params }) {
   try {
@@ -62,11 +64,28 @@ export async function PUT(request, { params }) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
+    const { data: currentSubject, error: currentSubjectError } = await supabase
+      .from("subjects")
+      .select("id, department_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (currentSubjectError) {
+      console.error("[SUBJECTS PUT LOOKUP ERROR]", currentSubjectError);
+      return NextResponse.json({ error: "Failed to verify subject ownership" }, { status: 500 });
+    }
+    if (!currentSubject) return NextResponse.json({ error: "Subject not found" }, { status: 404 });
+    if (!canManageDepartmentRow(actor, currentSubject.department_id)) {
+      return NextResponse.json({ error: "You can only edit subjects in your department" }, { status: 403 });
+    }
+
     const { data, error } = await supabase
       .from("subjects")
       .update(payload)
       .eq("id", id)
-      .select("id, code, name, units, lecture_units, lab_units, hours, required_equipment_type")
+      .select("id, code, name, department_id, units, lecture_units, lab_units, hours, required_equipment_type")
       .single();
 
     if (error) {
@@ -85,6 +104,36 @@ export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
+    const { data: currentSubject, error: currentSubjectError } = await supabase
+      .from("subjects")
+      .select("id, department_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (currentSubjectError) {
+      console.error("[SUBJECTS DELETE LOOKUP ERROR]", currentSubjectError);
+      return NextResponse.json({ error: "Failed to verify subject ownership" }, { status: 500 });
+    }
+    if (!currentSubject) return NextResponse.json({ error: "Subject not found" }, { status: 404 });
+    if (!canManageDepartmentRow(actor, currentSubject.department_id)) {
+      return NextResponse.json({ error: "You can only delete subjects in your department" }, { status: 403 });
+    }
+
+    if (!actor.isAdmin) {
+      const { data: linkedSchedules, error: linkedScheduleError } = await supabase
+        .from("schedules")
+        .select("id, faculty:users!schedules_faculty_id_fkey(department_id)")
+        .eq("subject_id", id);
+      if (linkedScheduleError) {
+        console.error("[SUBJECTS DELETE SCHEDULE LOOKUP ERROR]", linkedScheduleError);
+        return NextResponse.json({ error: "Failed to verify linked schedules" }, { status: 500 });
+      }
+      if ((linkedSchedules || []).some((schedule) => String(schedule.faculty?.department_id) !== String(actor.departmentId))) {
+        return NextResponse.json({ error: "Subject has schedules linked to another department" }, { status: 409 });
+      }
+    }
 
     const { error: scheduleDeleteError } = await supabase.from("schedules").delete().eq("subject_id", id);
     if (scheduleDeleteError) {

@@ -3,7 +3,9 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { detectScheduleConflicts, generateConflictSuggestions } from "@/lib/scheduling/conflictDetection";
 import { getInitialStatusForCreator } from "@/lib/scheduling/approvalWorkflow";
-import { getDepartmentScope, hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
+import { hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { canUseSectionForSchedule, canUseSubjectForSchedule, presentScheduleSubject } from "@/lib/scheduling/departmentPolicy";
 import { recordAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { resolveUserDisplayName } from "@/lib/userDisplay";
@@ -44,7 +46,8 @@ const BASE_SCHEDULE_SELECT = `
   subject:subjects!schedules_subject_id_fkey (
     id,
     code,
-    name
+    name,
+    department_id
   ),
   room:rooms!schedules_room_id_fkey (
     id,
@@ -84,7 +87,8 @@ const SCHEDULE_SELECT_WITH_SECTION = `
   subject:subjects!schedules_subject_id_fkey (
     id,
     code,
-    name
+    name,
+    department_id
   ),
   room:rooms!schedules_room_id_fkey (
     id,
@@ -236,66 +240,62 @@ export async function GET(request) {
     const supabase = createSupabaseAdminClient();
     const { searchParams } = new URL(request.url);
     const facultyId = searchParams.get("facultyId");
-    const actorRole = searchParams.get("actorRole");
-    const canViewOwnSchedule = ["faculty", "program_chair", "dean"].includes(actorRole);
-    const scope = actorRole === "registrar"
-      ? { isAdmin: true, departmentId: null }
-      : canViewOwnSchedule && facultyId
-      ? { isAdmin: true, departmentId: null }
-      : await getDepartmentScope(supabase, searchParams.get("actorId"), actorRole);
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: null });
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    const isAdmin = actor.role === "admin" || actor.normalizedRole === "registrar";
+    let allowedFacultyIds = null;
+    if (actor.role === "program_chair") {
+      const { data: departmentFaculty, error: departmentError } = await supabase
+        .from("users")
+        .select("user_id")
+        .eq("department_id", actor.departmentId)
+        .in("role", ["faculty", "program_chair", "dean"]);
+      if (departmentError) throw departmentError;
+      allowedFacultyIds = (departmentFaculty || []).map((faculty) => faculty.user_id);
+    } else if (!isAdmin && facultyId) {
+      if (String(facultyId) !== String(actor.user.user_id)) {
+        return NextResponse.json({ error: "You can only view your own schedules" }, { status: 403 });
+      }
+      allowedFacultyIds = [actor.user.user_id];
+    } else if (!isAdmin) {
+      allowedFacultyIds = [];
+    }
 
-    let query = supabase
+    if (allowedFacultyIds && allowedFacultyIds.length === 0) {
+      return NextResponse.json({ data: [] });
+    }
+
+    const applyReadScope = (query) => {
+      let scopedQuery = query;
+      if (facultyId) scopedQuery = scopedQuery.eq("faculty_id", facultyId);
+      if (allowedFacultyIds) scopedQuery = scopedQuery.in("faculty_id", allowedFacultyIds);
+      return scopedQuery;
+    };
+
+    const orderedQuery = supabase
       .from("schedules")
       .select(SCHEDULE_SELECT_WITH_SECTION)
       .order("day", { ascending: true })
       .order("start_time", { ascending: true });
-
-    if (facultyId) {
-      query = query.eq("faculty_id", facultyId);
-    }
-
-    if (!scope.isAdmin) {
-      if (scope.departmentId == null) return NextResponse.json({ data: [] });
-      const { data: departmentFaculty, error: departmentError } = await supabase
-        .from("users")
-        .select("user_id")
-        .eq("department_id", scope.departmentId)
-        .in("role", ["faculty", "program_chair", "dean"]);
-      if (departmentError) throw departmentError;
-      const facultyIds = (departmentFaculty || []).map((faculty) => faculty.user_id);
-      if (!facultyIds.length) return NextResponse.json({ data: [] });
-      query = query.in("faculty_id", facultyIds);
-    }
-
-    let { data, error } = await query;
+    let { data, error } = await applyReadScope(orderedQuery);
 
     if (error) {
-      let fallbackQuery = supabase
+      const fallbackQuery = supabase
         .from("schedules")
         .select(BASE_SCHEDULE_SELECT)
         .order("day", { ascending: true })
         .order("start_time", { ascending: true });
-
-      if (facultyId) {
-        fallbackQuery = fallbackQuery.eq("faculty_id", facultyId);
-      }
-
-      const fallbackResponse = await fallbackQuery;
+      const fallbackResponse = await applyReadScope(fallbackQuery);
       data = fallbackResponse.data;
       error = fallbackResponse.error;
 
       if (error) {
-        let legacyQuery = supabase
+        const legacyQuery = supabase
           .from("schedules")
           .select(LEGACY_SCHEDULE_SELECT)
           .order("day", { ascending: true })
           .order("start_time", { ascending: true });
-
-        if (facultyId) {
-          legacyQuery = legacyQuery.eq("faculty_id", facultyId);
-        }
-
-        const legacyResponse = await legacyQuery;
+        const legacyResponse = await applyReadScope(legacyQuery);
         data = legacyResponse.data;
         error = legacyResponse.error;
       }
@@ -313,6 +313,7 @@ export async function GET(request) {
       const facultyName = row.faculty
         ? [row.faculty.first_name, row.faculty.middle_name, row.faculty.last_name].filter(Boolean).join(" ")
         : "Unknown";
+      const subject = presentScheduleSubject(actor, row.subject_id, row.subject);
 
       return {
         id: row.id,
@@ -334,11 +335,11 @@ export async function GET(request) {
         approvedAt: row.approved_at,
         remarks: row.remarks,
         facultyName,
-        subject: row.subject,
+        subject,
         room: row.room ? { ...row.room, name: normalizeRoomName(row.room.name) } : row.room,
         employeeName: facultyName,
         dayOfWeek: row.day,
-        subjectOrRole: row.subject?.name || "",
+        subjectOrRole: subject.name || "",
         type: "class",
       };
     });
@@ -354,7 +355,7 @@ export async function GET(request) {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { facultyId, section, subjectId, roomId, day, startTime, endTime, units, lectureContactHours, labContactHours, classSize, loadType, createdBy, creatorRole } = body;
+    const { facultyId, section, subjectId, roomId, day, startTime, endTime, units, lectureContactHours, labContactHours, classSize, loadType, createdBy } = body;
 
     if (!facultyId || !subjectId || !roomId || !day || !startTime || !endTime || !createdBy) {
       return NextResponse.json(
@@ -376,6 +377,9 @@ export async function POST(request) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    const creatorRole = actor.role;
 
     console.info("[SCHEDULING POST] raw facultyId:", facultyId, "createdBy:", createdBy);
 
@@ -422,57 +426,17 @@ export async function POST(request) {
       );
     }
 
-    let resolvedCreator = { userId: null, userUuid: null, debug: null, candidates: [] };
-    if (looksLikeInteger(createdBy)) {
-      const { data, error } = await supabase
-        .from("users")
-        .select("user_id, supabase_id")
-        .eq("user_id", parseInt(createdBy, 10))
-        .maybeSingle();
-      if (!error && data) resolvedCreator = { userId: data.user_id, userUuid: data.supabase_id ?? null, debug: "matched creator by numeric user_id", candidates: [] };
-    }
-    if (!resolvedCreator.userId && looksLikeUUID(createdBy)) {
-      const { data: byUuid, error: uuidErr } = await supabase
-        .from("users")
-        .select("user_id, supabase_id")
-        .eq("supabase_id", createdBy)
-        .maybeSingle();
-      if (!uuidErr && byUuid) resolvedCreator = { userId: byUuid.user_id, userUuid: byUuid.supabase_id, debug: "matched creator supabase_id", candidates: [] };
-    }
-    if (!resolvedCreator.userId && !resolvedCreator.userUuid) {
-      resolvedCreator = await resolveUserIdentifier(supabase, createdBy);
-    }
-    if (!resolvedCreator.userId && resolvedCreator.userUuid && looksLikeUUID(resolvedCreator.userUuid)) {
-      const { data: byUuid, error: uuidErr } = await supabase
-        .from("users")
-        .select("user_id, supabase_id")
-        .eq("supabase_id", resolvedCreator.userUuid)
-        .maybeSingle();
-      if (!uuidErr && byUuid) resolvedCreator.userId = byUuid.user_id;
-    }
-    if (!resolvedCreator.userId) {
-      const candidates = resolvedCreator.candidates && resolvedCreator.candidates.length ? resolvedCreator.candidates : await findUserCandidates(supabase, createdBy, 8);
-      return NextResponse.json(
-        {
-          error: "Creator not found",
-          debug: resolvedCreator.debug,
-          received: createdBy,
-          candidates: candidates.map((c) => ({
-            user_id: c.user_id,
-            employee_no: c.employee_no,
-            supabase_id: c.supabase_id,
-            name: [c.first_name, c.middle_name, c.last_name].filter(Boolean).join(" "),
-            email: c.email,
-          })),
-        },
-        { status: 400 }
-      );
-    }
-
-    const scope = await getDepartmentScope(supabase, createdBy, creatorRole);
-    if (!scope.isAdmin && !scope.actor) {
-      return NextResponse.json({ error: "Program Chair account not found" }, { status: 403 });
-    }
+    const resolvedCreator = {
+      userId: actor.user.user_id,
+      userUuid: actor.user.supabase_id ?? null,
+      debug: "authenticated session",
+      candidates: [],
+    };
+    const scope = {
+      isAdmin: actor.isAdmin,
+      departmentId: actor.departmentId,
+      actor: actor.user,
+    };
 
     const { data: targetFaculty, error: targetFacultyError } = await supabase
       .from("users")
@@ -485,6 +449,30 @@ export async function POST(request) {
     if (!hasDepartmentAccess(scope, targetFaculty.department_id)) {
       return NextResponse.json({ error: "You can only load schedules for your department" }, { status: 403 });
     }
+
+    if (actor.role === "program_chair") {
+      const { data: subject, error: subjectError } = await supabase
+        .from("subjects")
+        .select("id, department_id")
+        .eq("id", subjectId)
+        .maybeSingle();
+      if (subjectError) throw subjectError;
+      if (!subject || !canUseSubjectForSchedule(actor, subject.department_id, subjectId)) {
+        return NextResponse.json({ error: "Subject is not available in your department" }, { status: 403 });
+      }
+
+      if (section && String(section).trim()) {
+        const { data: departmentSections, error: sectionError } = await supabase
+          .from("sections")
+          .select("name")
+          .eq("department_id", actor.departmentId);
+        if (sectionError) throw sectionError;
+        if (!canUseSectionForSchedule(actor, String(section), (departmentSections || []).map((row) => row.name || ""))) {
+          return NextResponse.json({ error: "Section is not available in your department" }, { status: 403 });
+        }
+      }
+    }
+
     console.info("[SCHEDULING POST] resolvedFaculty:", resolvedFaculty);
     console.info("[SCHEDULING POST] resolvedCreator:", resolvedCreator);
 

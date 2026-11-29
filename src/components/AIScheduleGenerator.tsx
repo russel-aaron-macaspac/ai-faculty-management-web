@@ -10,6 +10,20 @@ import { scheduleService } from '@/services/scheduleService';
 import { toast } from '@/lib/toast';
 import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { parseNeedsAttentionItems, UNPLACED_CAUSE_LABELS, type NeedsAttentionItem, type UnplacedCause } from '@/lib/scheduling/unplacedSummary';
+import {
+  AI_SCHEDULE_STORAGE_VERSIONS,
+  aiScheduleStorageKey,
+  filterUnscheduled,
+  hasMatchingYearLevel,
+  restorePreview,
+  restoreSelections,
+  toStoredPreview,
+  toStoredSelections,
+  unwrapVersioned,
+  wrapVersioned,
+  type AiScheduleStorageKind,
+} from '@/lib/scheduling/generatorPersistence';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const isPhysicalRoom = (name?: string | null) => !/\b(tba|tbd|online|virtual|remote)\b/i.test(name || '');
@@ -24,12 +38,49 @@ type Section = { id: string; name: string; year_level?: string | number | null }
 type GeneratedRow = { localId: string; subjectId: string | null; facultyId: string; facultyName: string; code: string; name: string; day: string; startTime: string; endTime: string; section: string; roomId: string; roomName: string; units: string; lectureContactHours: string; labContactHours: string; classSize: string; loadType: LoadType; status: RowStatus; statusMessage?: string; isSaved?: boolean; deliveryMode?: DeliveryMode };
 type AISuggestedPlacement = Omit<GeneratedRow, 'localId' | 'status'>;
 type Recommendation = { id: string; generated: Array<Omit<GeneratedRow, 'localId' | 'status'>>; onlineGenerated?: Array<Omit<GeneratedRow, 'localId' | 'status'>>; unplaced: Array<{ code: string; name: string; reason: string; section?: string; facultyId?: string; suggestion?: string }>; summary: { conflicts: number; scheduled: number; total: number; workload: string; notes: string } };
+type LastGeneration = { generatedAt: string; placedCount: number; totalCount: number; items: NeedsAttentionItem[] };
 
-const hasMatchingYearLevel = (subject: Subject, section: Section) => (
-  subject.year_level != null
-  && section.year_level != null
-  && String(subject.year_level).trim().toLowerCase() === String(section.year_level).trim().toLowerCase()
-);
+const CAUSE_BADGE_CLASSES: Record<UnplacedCause, string> = {
+  section_full: 'border-violet-300 bg-violet-50 text-violet-800',
+  faculty_conflict: 'border-orange-300 bg-orange-50 text-orange-800',
+  rooms_busy: 'border-sky-300 bg-sky-50 text-sky-800',
+  availability_gap: 'border-amber-300 bg-amber-50 text-amber-900',
+};
+
+// localStorage access for the generator's per-user state. Every call is guarded: storage can be
+// blocked (private mode, quota) and the page must keep working without it.
+function readStored(kind: AiScheduleStorageKind, userId: string): unknown | null {
+  if (!userId) return null;
+  try {
+    const key = aiScheduleStorageKey(kind, userId);
+    const raw = window.localStorage.getItem(key);
+    const data = unwrapVersioned(raw, AI_SCHEDULE_STORAGE_VERSIONS[kind]);
+    // Unreadable or other-version data is dropped once so it can't linger.
+    if (raw && data === null) window.localStorage.removeItem(key);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(kind: AiScheduleStorageKind, userId: string, data: unknown | null) {
+  if (!userId) return;
+  try {
+    const key = aiScheduleStorageKey(kind, userId);
+    if (data == null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, wrapVersioned(AI_SCHEDULE_STORAGE_VERSIONS[kind], data));
+  } catch {
+    // Ignore; the in-memory state still works for this session.
+  }
+}
+
+function parseLastGeneration(value: unknown): LastGeneration | null {
+  if (!value || typeof value !== 'object') return null;
+  const parsed = value as Partial<LastGeneration>;
+  const items = parseNeedsAttentionItems(parsed.items);
+  if (items.length === 0 || typeof parsed.generatedAt !== 'string') return null;
+  return { generatedAt: parsed.generatedAt, placedCount: Number(parsed.placedCount) || 0, totalCount: Number(parsed.totalCount) || 0, items };
+}
 
 function buildOnlinePlacements(assignments: Array<SubjectAssignment & { facultyId: string; facultyName: string }>, sections: Section[], availability: Record<string, Array<{ day: string; startTime: string; endTime: string; deliveryMode: DeliveryMode }>>, existingRows: GeneratedRow[], onlineRoom: Room | undefined) {
   const generated: Array<Omit<GeneratedRow, 'localId' | 'status'>> = [];
@@ -243,8 +294,63 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   const [originalRows, setOriginalRows] = useState<GeneratedRow[]>([]);
   const [validationMessages, setValidationMessages] = useState<string[]>([]);
   const [finalizationOpen, setFinalizationOpen] = useState(false);
+  const [previewOnly, setPreviewOnly] = useState(false);
+  const [lastGeneration, setLastGeneration] = useState<LastGeneration | null>(null);
+  // The user whose saved state has been restored in this mount. State (not a ref) so the save
+  // effect below never runs with the empty defaults in the same commit as the restore.
+  const [restoredUserId, setRestoredUserId] = useState<string | null>(null);
 
   const recommendationColors = ['#ffc000', '#7dd3fc', '#86efac'];
+  const metaFacultyIds = new Set(faculties.map((faculty) => String(faculty.id)));
+
+  // Restore once per user per mount, as soon as the department-scoped meta has loaded.
+  // Later meta refreshes (e.g. after saving) never run this again, so they can't overwrite current picks.
+  useEffect(() => {
+    if (!createdBy || restoredUserId === createdBy || faculties.length === 0) return;
+    const restored = restoreSelections(readStored('selections', createdBy), { faculties, subjects, sections });
+    if (restored) {
+      setSelectedFacultyIds(restored.selectedFacultyIds);
+      setSubjectsByFaculty(restored.subjectsByFaculty);
+      setActiveFacultyId(restored.activeFacultyId);
+      if (restored.dropped > 0) toast({ title: 'Saved selections updated', description: `${restored.dropped} saved selection${restored.dropped === 1 ? ' is' : 's are'} no longer available and ${restored.dropped === 1 ? 'was' : 'were'} removed.`, type: 'info' });
+    }
+    setLastGeneration(parseLastGeneration(readStored('lastGeneration', createdBy)));
+    // The preview restores on its own, even if "Needs attention" was dismissed.
+    const facultyIds = new Set(faculties.map((faculty) => String(faculty.id)));
+    const preview = restorePreview(readStored('preview', createdBy), facultyIds);
+    if (preview) {
+      setRecommendations(preview.recommendations.map((recommendation) => ({ ...recommendation, unplaced: [] }) as unknown as Recommendation));
+      setActiveRecommendationId(preview.recommendations[0].id);
+      setSelectedRecommendationId(null);
+      setPreviewOnly(true);
+      setGenerationMessage(`Showing the preview from the generation on ${new Date(preview.generatedAt).toLocaleString()}. It is not saved and may be out of date. Generate again to see current results.`);
+    }
+    setRestoredUserId(createdBy);
+  }, [createdBy, restoredUserId, faculties, subjects, sections]);
+
+  // Persist the working selections per user once restore has happened.
+  useEffect(() => {
+    if (!createdBy || restoredUserId !== createdBy) return;
+    writeStored('selections', createdBy, selectedFacultyIds.length > 0 ? toStoredSelections(selectedFacultyIds, activeFacultyId, subjectsByFaculty) : null);
+  }, [restoredUserId, createdBy, selectedFacultyIds, activeFacultyId, subjectsByFaculty]);
+
+  // Hides only the "Needs attention" list. The preview and the picks are left alone.
+  const dismissLastGeneration = () => {
+    setLastGeneration(null);
+    writeStored('lastGeneration', createdBy, null);
+  };
+
+  // Clears only the read-only preview. "Needs attention" and the picks are left alone.
+  const clearPreview = () => {
+    setRecommendations([]);
+    setActiveRecommendationId(null);
+    setPreviewOnly(false);
+    setGenerationMessage('');
+    writeStored('preview', createdBy, null);
+  };
+
+  // Hide entries that have since been scheduled (e.g. placed manually) or whose faculty left meta.
+  const needsAttentionItems = filterUnscheduled(lastGeneration?.items || [], savedRows, metaFacultyIds);
 
   const onlineAssignments = selectedFacultyIds.flatMap((facultyId) => {
     const faculty = faculties.find((item) => item.id === facultyId);
@@ -438,6 +544,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       return;
     }
     if (assignments.length === 0) {
+      setPreviewOnly(false);
       const onlineRecommendation: Recommendation = { id: 'online-schedule', generated: [], onlineGenerated: onlinePlacement.generated, unplaced: onlinePlacement.unplaced, summary: { conflicts: 0, scheduled: onlinePlacement.generated.length, total: onlinePlacement.generated.length + onlinePlacement.unplaced.length, workload: 'Online classes use no physical room capacity.', notes: 'Online classes were placed within online faculty availability.' } };
       setRecommendations(onlinePlacement.generated.length > 0 ? [onlineRecommendation] : []);
       setSelectedRecommendationId(onlinePlacement.generated.length > 0 ? onlineRecommendation.id : null);
@@ -463,14 +570,50 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not generate schedule.');
-      const nextRecommendations = (data.recommendations || []).map((recommendation: Recommendation) => ({
+      const withOnline = (list: Recommendation[]): Recommendation[] => list.map((recommendation) => ({
         ...recommendation,
         generated: recommendation.generated.filter((row) => isPhysicalRoom(row.roomName)),
         onlineGenerated: onlinePlacement.generated,
         unplaced: [...recommendation.unplaced, ...onlinePlacement.unplaced],
         summary: { ...recommendation.summary, scheduled: recommendation.summary.scheduled + onlinePlacement.generated.length, total: recommendation.summary.total + onlinePlacement.generated.length + onlinePlacement.unplaced.length },
       }));
+      const failedItems = response.status === 422 ? parseNeedsAttentionItems(data.unplaced) : [];
+      if (failedItems.length > 0) {
+        // Some classes could not be placed: show the reasons and a read-only preview. Nothing is saved.
+        const previewRecommendations = withOnline(Array.isArray(data.recommendations) ? data.recommendations : [])
+          .filter((recommendation) => recommendation.summary.scheduled > 0)
+          .sort((left, right) => right.summary.scheduled - left.summary.scheduled);
+        const best = previewRecommendations[0];
+        const nextLastGeneration: LastGeneration = {
+          generatedAt: new Date().toISOString(),
+          placedCount: best?.summary.scheduled || 0,
+          totalCount: best?.summary.total || failedItems.length,
+          items: failedItems,
+        };
+        setLastGeneration(nextLastGeneration);
+        writeStored('lastGeneration', createdBy, nextLastGeneration);
+        // Separate key: if the preview is too large for the quota, "Needs attention" still persists.
+        writeStored('preview', createdBy, previewRecommendations.length > 0 ? toStoredPreview(nextLastGeneration.generatedAt, previewRecommendations) : null);
+        // Selections (selectedFacultyIds, subjectsByFaculty, activeFacultyId) are intentionally untouched.
+        setRecommendations(previewRecommendations);
+        setActiveRecommendationId(best?.id || null);
+        setSelectedRecommendationId(null);
+        setPreviewOnly(true);
+        setRows([]);
+        setUnplaced([]);
+        setAiSuggestedPlacements([]);
+        setUnavailable([]);
+        setGenerationMessage(best
+          ? `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. The preview below shows what could be placed, but it cannot be saved yet. Review the classes that need attention, adjust, and generate again.`
+          : `None of the classes could be placed. Review the classes that need attention below, adjust, and generate again.`);
+        toast({ title: 'Some classes need attention', description: `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. See "Needs attention" for the reasons.`, type: 'warning' });
+        return;
+      }
+      if (!response.ok) throw new Error(data.error || 'Could not generate schedule.');
+      const nextRecommendations = withOnline(data.recommendations || []);
+      // A complete run supersedes the stored 422 preview. "Needs attention" stays until dismissed.
+      writeStored('preview', createdBy, null);
+      setPreviewOnly(false);
       setRecommendations(nextRecommendations);
       setActiveRecommendationId(nextRecommendations[0]?.id || null);
       setSelectedRecommendationId(null);
@@ -490,6 +633,12 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       const userMessage = isServiceError
         ? 'The AI service is temporarily unavailable. Please try again in a moment.'
         : message || 'Please review the selected faculty, subjects, sections, and room data, then try again.';
+      // Do not leave a previous run's recommendations on screen under a new error.
+      setRecommendations([]);
+      setActiveRecommendationId(null);
+      setSelectedRecommendationId(null);
+      setPreviewOnly(false);
+      setRows([]);
       setGenerationMessage(`We could not finish the schedule. ${userMessage}`);
       toast({ title: 'Schedule could not be prepared', description: userMessage, type: 'error' });
     } finally {
@@ -663,6 +812,27 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     {onlineAssignments.length > 0 && <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900"><div className="font-semibold">Online subjects will use the online matrix</div>{onlineAssignments.map((assignment) => <div key={`${assignment.facultyName}-${assignment.id}`}>{assignment.code} - {assignment.name} ({assignment.facultyName}) will be placed using online availability and will not use a physical room.</div>)}</div>}
     <Button type="button" onClick={generate} disabled={generating || saving || selectedFacultyIds.length === 0}>{generating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Generate All-Room Schedule</Button>
     {generationMessage && <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><div className="font-semibold">Generation result</div><p className="mt-1">{generationMessage}</p></div>}
+    {lastGeneration && needsAttentionItems.length > 0 && <div className="space-y-3 rounded-lg border border-rose-200 bg-rose-50 p-4" aria-live="polite">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold text-rose-900">Needs attention ({needsAttentionItems.length})</div>
+          <p className="text-xs text-rose-800">From the last generation on {new Date(lastGeneration.generatedAt).toLocaleString()}{lastGeneration.totalCount > 0 ? ` · ${lastGeneration.placedCount} of ${lastGeneration.totalCount} classes could be placed` : ''}. These classes are not scheduled yet.</p>
+        </div>
+        <Button type="button" size="sm" variant="outline" onClick={dismissLastGeneration}>Dismiss</Button>
+      </div>
+      <ul className="space-y-2">
+        {needsAttentionItems.map((item) => <li key={item.key} className="rounded-md border border-rose-200 bg-white px-3 py-2 text-sm text-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${CAUSE_BADGE_CLASSES[item.cause]}`}>{UNPLACED_CAUSE_LABELS[item.cause]}</span>
+            <span className="font-semibold">{item.code}{item.name ? ` - ${item.name}` : ''}</span>
+            {item.section && <span className="text-xs text-slate-500">{item.section}</span>}
+            {item.facultyName && <span className="text-xs text-slate-500">· {item.facultyName}</span>}
+          </div>
+          <p className="mt-1">{item.message}</p>
+          {item.howToFix.length > 0 && <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer select-none font-medium text-slate-700">How to fix</summary><ol className="mt-1 list-decimal space-y-0.5 pl-5">{item.howToFix.map((fix) => <li key={fix}>{fix}</li>)}</ol></details>}
+        </li>)}
+      </ul>
+    </div>}
     {unplaced.length > 0 && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4"><div className="text-sm font-semibold text-amber-900">Classes needing attention</div><p className="text-xs text-amber-800">These classes were not added because the AI could not find a conflict-free placement.</p>{unplaced.map((item, index) => <div key={`unplaced-${item.facultyId || 'faculty'}-${item.code}-${item.section || 'section'}-${index}`} className="flex gap-2 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>{item.code} - {item.name}:</strong> {item.reason}</span></div>)}</div>}
     {unplaced.length > 0 && <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-4"><div className="text-sm font-semibold text-blue-900">AI help</div>{aiSuggestionsAvailable && unplaced.some((item) => item.suggestion) && unplaced.filter((item) => item.suggestion).map((item, index) => <div key={`suggestion-${item.facultyId || 'faculty'}-${item.code}-${item.section || 'section'}-${index}`} className="flex gap-2 text-sm text-blue-900"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>{item.code} - {item.name}:</strong> {item.suggestion}</span></div>)}{aiSuggestedPlacements.length > 0 ? <><p className="text-sm text-blue-800">The AI found alternative rooms and times that you can review before saving.</p><Button type="button" onClick={applyAISuggestions}>Apply AI alternatives ({aiSuggestedPlacements.length})</Button></> : !aiSuggestionsAvailable && <p className="text-sm text-blue-800">AI help is unavailable right now. Please try generating again later.</p>}</div>}
     {unavailable.length > 0 && <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-4"><div className="text-sm font-semibold text-slate-700">Existing assignments</div><p className="text-xs text-slate-500">These classes are already on the master schedule and are shown here even when they use another room.</p>{unavailable.map((item) => <div key={`${item.code}-${item.name}-${item.section || 'subject'}-${item.assignedFacultyName || 'faculty'}`} className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600"><div><strong>{item.code} - {item.name}{item.section ? ` (${item.section})` : ''}</strong> is assigned to {item.assignedFacultyName || 'another faculty member'}.</div><div className="mt-1 text-xs text-slate-500">{item.day} {item.startTime && item.endTime ? `${item.startTime} - ${item.endTime}` : ''} · {item.hasPhysicalRoom ? item.roomName : 'No physical room assigned'}{item.roomId ? ` · Room ID: ${item.roomId}` : ''}</div></div>)}</div>}
@@ -672,8 +842,11 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       const activeIndex = recommendations.findIndex((recommendation) => recommendation.id === activeRecommendation.id);
       return <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
         <div>
-          <div className="text-lg font-semibold text-slate-900">AI Schedule Recommendations</div>
-          <p className="mt-1 text-sm text-slate-600">Based on the selected faculty, subjects, and scheduling constraints, here are possible schedule arrangements.</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="text-lg font-semibold text-slate-900">{previewOnly ? 'Placed (preview only)' : 'AI Schedule Recommendations'}</div>
+            {previewOnly && <Button type="button" size="sm" variant="outline" onClick={clearPreview}>Clear preview</Button>}
+          </div>
+          <p className="mt-1 text-sm text-slate-600">{previewOnly ? 'These are the classes the generator could place. They are not saved and cannot be finalized until every class is placed. Classes that could not be placed are listed under "Needs attention" until you dismiss them.' : 'Based on the selected faculty, subjects, and scheduling constraints, here are possible schedule arrangements.'}</p>
           <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-600"><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-slate-400 bg-slate-300" /> Saved schedules</span><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-rose-500 bg-rose-400" /> Conflicts</span><span>Recommendation colors show proposed schedules.</span></div>
         </div>
         <div role="tablist" aria-label="AI schedule recommendations" className="grid grid-cols-3 gap-2 rounded-lg bg-white p-1">
@@ -697,7 +870,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
           </div>
           <div className="rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600"><span className="font-semibold text-slate-700">Faculty workload:</span> {activeRecommendation.summary.workload}</div>
           <ScheduleBoard rows={[...savedRows, ...activeRecommendation.generated.filter((row) => isPhysicalRoom(row.roomName)).map((row) => ({ ...row, localId: `${activeRecommendation.id}-${row.code}-${row.section}`, status: 'idle' as RowStatus, isSaved: false }))]} onUpdate={() => undefined} onDelete={() => undefined} color={recommendationColors[activeIndex % recommendationColors.length]} readOnly facultyAvailability={facultyAvailability} />
-          <Button type="button" onClick={() => chooseRecommendation(activeRecommendation)}>Choose This Schedule</Button>
+          {!previewOnly && <Button type="button" onClick={() => chooseRecommendation(activeRecommendation)}>Choose This Schedule</Button>}
         </div>
       </div>;
     })()}

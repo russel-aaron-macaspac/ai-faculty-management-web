@@ -2,7 +2,9 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { detectScheduleConflicts, generateConflictSuggestions } from "@/lib/scheduling/conflictDetection";
 import { getInitialStatusForCreator } from "@/lib/scheduling/approvalWorkflow";
-import { getDepartmentScope, hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
+import { hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
 import { notifyAllUsers } from "@/lib/notifications";
 
 function isMissingSectionColumnError(error) {
@@ -74,11 +76,7 @@ export async function PUT(request, { params }) {
   try {
     const { id } = await params;
     const body = await request.json();
-    const { actorId, actorRole, facultyId, subjectId, roomId, section, day, startTime, endTime, units, lectureContactHours, labContactHours, classSize, loadType } = body;
-
-    if (!actorId || !actorRole) {
-      return NextResponse.json({ error: "actorId and actorRole are required" }, { status: 400 });
-    }
+    const { facultyId, subjectId, roomId, section, day, startTime, endTime, units, lectureContactHours, labContactHours, classSize, loadType } = body;
 
     if (!facultyId || !subjectId || !roomId || !day || !startTime || !endTime) {
       return NextResponse.json(
@@ -99,6 +97,8 @@ export async function PUT(request, { params }) {
     }
 
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
     const { data: schedule, error: fetchError } = await fetchScheduleById(supabase, id);
 
     if (fetchError || !schedule) {
@@ -109,9 +109,16 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: "Approved schedules cannot be edited" }, { status: 409 });
     }
 
-    const scope = await getDepartmentScope(supabase, actorId, actorRole);
-    if (!scope.isAdmin && !scope.actor) {
-      return NextResponse.json({ error: "Program Chair account not found" }, { status: 403 });
+    const { data: currentFaculty, error: currentFacultyError } = await supabase
+      .from("users")
+      .select("department_id")
+      .eq("user_id", schedule.faculty_id)
+      .maybeSingle();
+    if (currentFacultyError || !currentFaculty) {
+      return NextResponse.json({ error: "Current faculty member not found" }, { status: 404 });
+    }
+    if (!hasDepartmentAccess(actor, currentFaculty.department_id)) {
+      return NextResponse.json({ error: "You can only edit schedules for faculty in your department" }, { status: 403 });
     }
 
     const { data: targetFaculty, error: targetFacultyError } = await supabase
@@ -122,12 +129,31 @@ export async function PUT(request, { params }) {
     if (targetFacultyError || !targetFaculty) {
       return NextResponse.json({ error: "Faculty not found" }, { status: 404 });
     }
-    if (!hasDepartmentAccess(scope, targetFaculty.department_id)) {
+    if (!hasDepartmentAccess(actor, targetFaculty.department_id)) {
       return NextResponse.json({ error: "You can only manage schedules for your department" }, { status: 403 });
     }
 
-    if (actorRole !== "admin" && String(schedule.created_by) !== String(actorId)) {
-      return NextResponse.json({ error: "You can only edit schedules you created" }, { status: 403 });
+    if (actor.role === "program_chair") {
+      const { data: subject, error: subjectError } = await supabase
+        .from("subjects")
+        .select("id, department_id")
+        .eq("id", subjectId)
+        .maybeSingle();
+      if (subjectError) throw subjectError;
+      if (!subject || !canUseSubjectForSchedule(actor, subject.department_id, subjectId, schedule.subject_id)) {
+        return NextResponse.json({ error: "Subject is not available in your department" }, { status: 403 });
+      }
+
+      if (section !== undefined && section !== null && String(section).trim() && section !== schedule.section) {
+        const { data: departmentSections, error: sectionError } = await supabase
+          .from("sections")
+          .select("name")
+          .eq("department_id", actor.departmentId);
+        if (sectionError) throw sectionError;
+        if (!canUseSectionForSchedule(actor, String(section), (departmentSections || []).map((row) => row.name || ""), schedule.section)) {
+          return NextResponse.json({ error: "Section is not available in your department" }, { status: 403 });
+        }
+      }
     }
 
     const { data: selectedRoom, error: roomError } = await supabase
@@ -201,7 +227,7 @@ export async function PUT(request, { params }) {
       approved_by: null,
       approved_at: null,
       remarks: null,
-      status: getInitialStatusForCreator(actorRole),
+      status: getInitialStatusForCreator(actor.role),
     };
 
     if (section !== undefined) {
@@ -241,14 +267,9 @@ export async function PUT(request, { params }) {
 export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
-    const body = await request.json().catch(() => ({}));
-    const { actorId, actorRole } = body;
-
-    if (!actorId || !actorRole) {
-      return NextResponse.json({ error: "actorId and actorRole are required" }, { status: 400 });
-    }
-
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
     const { data: schedule, error: fetchError } = await fetchScheduleById(supabase, id);
 
     if (fetchError || !schedule) {
@@ -259,11 +280,6 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: "Approved schedules cannot be deleted" }, { status: 409 });
     }
 
-    const scope = await getDepartmentScope(supabase, actorId, actorRole);
-    if (!scope.isAdmin && !scope.actor) {
-      return NextResponse.json({ error: "Program Chair account not found" }, { status: 403 });
-    }
-
     const { data: targetFaculty, error: targetFacultyError } = await supabase
       .from("users")
       .select("department_id")
@@ -272,11 +288,11 @@ export async function DELETE(request, { params }) {
     if (targetFacultyError || !targetFaculty) {
       return NextResponse.json({ error: "Faculty not found" }, { status: 404 });
     }
-    if (!hasDepartmentAccess(scope, targetFaculty.department_id)) {
+    if (!hasDepartmentAccess(actor, targetFaculty.department_id)) {
       return NextResponse.json({ error: "You can only manage schedules for your department" }, { status: 403 });
     }
 
-    if (actorRole !== "admin" && String(schedule.created_by) !== String(actorId)) {
+    if (actor.role !== "admin" && String(schedule.created_by) !== String(actor.user.user_id)) {
       return NextResponse.json({ error: "You can only delete schedules you created" }, { status: 403 });
     }
 

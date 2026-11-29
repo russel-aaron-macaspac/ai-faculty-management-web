@@ -1,5 +1,6 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 
 function fullName(user) {
   if (!user) return null;
@@ -9,6 +10,10 @@ function fullName(user) {
 export async function GET(request) {
   try {
     const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    if (!actor.isAdmin) return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+
     const { searchParams } = new URL(request.url);
     const requestedLimit = Number.parseInt(searchParams.get("limit") ?? "300", 10);
     const limit = Number.isFinite(requestedLimit)

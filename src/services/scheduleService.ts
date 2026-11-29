@@ -52,6 +52,7 @@ interface RoomPayload {
 
 interface SectionPayload {
   name: string;
+  departmentId?: number;
 }
 
 interface SchedulingConflictResponse {

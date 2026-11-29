@@ -1,6 +1,6 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
-import { getDepartmentScope } from "@/lib/scheduling/departmentAccess";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 
 function isMissingSectionsTableError(error) {
   const message = `${error?.message || ""} ${error?.details || ""}`.toLowerCase();
@@ -30,25 +30,37 @@ const DEFAULT_BSIT_SECTIONS = ["BSIT1A", "BSIT1B", "BSIT2A", "BSIT2B", "BSIT3A",
 export async function GET(request) {
   try {
     const supabase = createSupabaseAdminClient();
-    const { searchParams } = new URL(request.url);
-    const scope = await getDepartmentScope(supabase, searchParams.get("actorId"), searchParams.get("actorRole"));
+    const scope = await getSchedulingActor(request, supabase);
+    if (scope.error) return NextResponse.json({ error: scope.error }, { status: scope.status });
+
+    let subjectQuery = supabase
+      .from("subjects")
+      .select("id, code, name, department_id, year_level, units, lecture_units, lab_units, hours, required_equipment_type")
+      .order("code", { ascending: true });
+    let sectionQuery = supabase
+      .from("sections")
+      .select("id, name, department_id, year_level")
+      .order("name", { ascending: true });
+    if (!scope.isAdmin) {
+      subjectQuery = subjectQuery.or(`department_id.eq.${scope.departmentId},department_id.is.null`);
+      sectionQuery = sectionQuery.eq("department_id", scope.departmentId);
+    }
 
     const [
       { data: faculties, error: facultyError },
       { data: subjects, error: subjectError },
       { data: rooms, error: roomError },
       { data: sections, error: sectionError },
-    ] =
-      await Promise.all([
+    ] = await Promise.all([
         supabase
           .from("users")
           .select("user_id, supabase_id, first_name, middle_name, last_name, role, status_of_appointment, department_id")
           .in("role", ["faculty", "program_chair", "dean"])
           .eq("status", "active")
           .order("last_name", { ascending: true }),
-        supabase.from("subjects").select("id, code, name, year_level, units, lecture_units, lab_units, hours, required_equipment_type").order("code", { ascending: true }),
+        subjectQuery,
         supabase.from("rooms").select("id, name, capacity, equipment_type").order("name", { ascending: true }),
-        supabase.from("sections").select("id, name, year_level").order("name", { ascending: true }),
+        sectionQuery,
       ]);
 
     if (facultyError || subjectError || roomError || (sectionError && !isMissingSectionsTableError(sectionError))) {
@@ -62,7 +74,7 @@ export async function GET(request) {
 
     let normalizedSections = sections || [];
     if (sectionError && isMissingSectionsTableError(sectionError)) {
-      normalizedSections = [
+      normalizedSections = scope.isAdmin ? [
         { id: "1A", name: "BSIT1A", year_level: 1 },
         { id: "1B", name: "BSIT1B", year_level: 1 },
         { id: "2A", name: "BSIT2A", year_level: 2 },
@@ -71,12 +83,14 @@ export async function GET(request) {
         { id: "3B", name: "BSIT3B", year_level: 3 },
         { id: "4A", name: "BSIT4A", year_level: 4 },
         { id: "4B", name: "BSIT4B", year_level: 4 },
-      ];
+      ] : [];
     }
     normalizedSections = normalizedSections.map((section) => ({ ...section, name: formatSectionName(section.name) }));
     const existingSectionNames = new Set(normalizedSections.map((section) => section.name.toUpperCase()));
-    for (const name of DEFAULT_BSIT_SECTIONS) {
-      if (!existingSectionNames.has(name)) normalizedSections.push({ id: name, name });
+    if (scope.isAdmin) {
+      for (const name of DEFAULT_BSIT_SECTIONS) {
+        if (!existingSectionNames.has(name)) normalizedSections.push({ id: name, name });
+      }
     }
 
     return NextResponse.json({

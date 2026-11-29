@@ -18,6 +18,7 @@ const subjectSchema = z.object({
   lectureUnits: z.coerce.number({ message: 'Enter lecture units.' }).min(0, 'Lecture units cannot be negative.'),
   labUnits: z.coerce.number({ message: 'Enter lab units.' }).min(0, 'Lab units cannot be negative.'),
   hours: z.coerce.number({ message: 'Enter the number of hours.' }).positive('Hours must be greater than zero.'),
+  departmentId: z.coerce.number({ message: 'Choose a department.' }).int().positive('Choose a department.'),
   requiredEquipmentType: z.enum(['none', 'computer', 'networking_tools']).default('none'),
 }).refine((values) => values.lectureUnits + values.labUnits <= values.units, {
   message: 'Lecture and lab units cannot exceed total units.',
@@ -26,7 +27,8 @@ const subjectSchema = z.object({
 
 type SubjectFormValues = z.infer<typeof subjectSchema>;
 type SubjectFormInput = z.input<typeof subjectSchema>;
-type Subject = { id: string; code: string; name: string; units?: number | null; lecture_units?: number | null; lab_units?: number | null; hours?: number | null; required_equipment_type?: string | null };
+type Subject = { id: string; code: string; name: string; department_id: number | null; units?: number | null; lecture_units?: number | null; lab_units?: number | null; hours?: number | null; required_equipment_type?: string | null };
+type Department = { department_id: number; name: string };
 
 export default function SubjectManagementPage() {
   return (
@@ -38,12 +40,13 @@ export default function SubjectManagementPage() {
 
 function SubjectManagementContent() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdSubject, setCreatedSubject] = useState<Subject | null>(null);
   const form = useForm<SubjectFormInput, unknown, SubjectFormValues>({
     resolver: zodResolver(subjectSchema),
-    defaultValues: { code: '', name: '', units: undefined, lectureUnits: 0, labUnits: 0, hours: undefined, requiredEquipmentType: 'none' },
+    defaultValues: { code: '', name: '', units: undefined, lectureUnits: 0, labUnits: 0, hours: undefined, departmentId: '', requiredEquipmentType: 'none' },
   });
 
   const loadSubjects = async () => {
@@ -52,6 +55,7 @@ function SubjectManagementContent() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.error || 'Unable to load subjects.');
       setSubjects(payload.data || []);
+      setDepartments(payload.departments || []);
     } catch (error) {
       toast({ title: 'Unable to load subjects', description: error instanceof Error ? error.message : 'Please try again.', type: 'error' });
     } finally {
@@ -105,6 +109,14 @@ function SubjectManagementContent() {
 
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5" noValidate>
           <div className="grid gap-5 md:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="subjectDepartment">Department</Label>
+              <select id="subjectDepartment" className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 shadow-sm outline-none transition focus:border-[#D4A017] focus:ring-4 focus:ring-[#D4A017]/10" {...form.register('departmentId', { valueAsNumber: true })} aria-invalid={!!form.formState.errors.departmentId}>
+                <option value="">Choose a department</option>
+                {departments.map((department) => <option key={department.department_id} value={department.department_id}>{department.name}</option>)}
+              </select>
+              {form.formState.errors.departmentId && <p className="text-sm text-red-600">{form.formState.errors.departmentId.message}</p>}
+            </div>
             <div className="space-y-2">
               <Label htmlFor="subjectCode">Subject Code</Label>
               <Input id="subjectCode" placeholder="e.g. IT301" {...form.register('code')} aria-invalid={!!form.formState.errors.code} />
@@ -163,7 +175,7 @@ function SubjectManagementContent() {
         </div>
         {isLoading ? <p className="text-sm text-slate-500">Loading subjects...</p> : subjects.length === 0 ? <p className="text-sm text-slate-500">No subjects have been added yet.</p> : (
           <div className="divide-y divide-slate-200 border-y border-slate-200">
-            {subjects.map((subject) => <div key={subject.id} className="grid gap-1 py-3 sm:grid-cols-[minmax(0,0.7fr)_minmax(0,1.5fr)_minmax(0,1.8fr)]"><span className="font-medium text-slate-900">{subject.code}</span><span className="text-slate-600">{subject.name}</span><span className="text-slate-500">{subject.units ?? '-'} units · Lec {subject.lecture_units ?? 0}u · Lab {subject.lab_units ?? 0}u · {subject.hours ?? '-'} hours · {subject.required_equipment_type === 'computer' ? 'Computer required' : subject.required_equipment_type === 'networking_tools' ? 'Networking tools required' : 'No equipment requirement'}</span></div>)}
+            {subjects.map((subject) => <div key={subject.id} className="grid gap-1 py-3 sm:grid-cols-[minmax(0,0.7fr)_minmax(0,1.5fr)_minmax(0,1.8fr)]"><span className="font-medium text-slate-900">{subject.code}</span><span className="text-slate-600">{subject.name}</span><span className="text-slate-500">{departments.find((department) => department.department_id === subject.department_id)?.name ?? (subject.department_id == null ? 'Shared' : 'Department')} · {subject.units ?? '-'} units · Lec {subject.lecture_units ?? 0}u · Lab {subject.lab_units ?? 0}u · {subject.hours ?? '-'} hours · {subject.required_equipment_type === 'computer' ? 'Computer required' : subject.required_equipment_type === 'networking_tools' ? 'Networking tools required' : 'No equipment requirement'}</span></div>)}
           </div>
         )}
       </section>

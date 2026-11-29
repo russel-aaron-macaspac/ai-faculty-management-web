@@ -1,5 +1,6 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 
 const PENDING_SELECT_BASE = `
         id,
@@ -72,15 +73,14 @@ function statusForRole(role) {
 
 export async function GET(request) {
   try {
-    const { searchParams } = new URL(request.url);
-    const role = searchParams.get("role");
-    const status = statusForRole(role);
+    const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: null });
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    const status = statusForRole(actor.normalizedRole);
 
     if (!status) {
       return NextResponse.json({ data: [] });
     }
-
-    const supabase = createSupabaseAdminClient();
 
     let { data, error } = await supabase
       .from("schedules")
