@@ -1,5 +1,35 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getAuthenticatedClearanceAccount } from "@/lib/auth/clearanceReviewSession";
+import { canManageCategory } from "@/lib/clearanceCategoryAccess";
+
+async function authorizeCategoryChange(request, supabase, id) {
+  const account = await getAuthenticatedClearanceAccount(request, supabase);
+  if (account.error) {
+    return NextResponse.json({ error: account.error }, { status: account.status });
+  }
+
+  const { data: category, error } = await supabase
+    .from("clearance_categories")
+    .select("category_id, office_id, department_id")
+    .eq("category_id", id)
+    .maybeSingle();
+
+  if (error) {
+    console.error("[CLEARANCE CATEGORIES AUTH ERROR]", error);
+    return NextResponse.json({ error: "Could not verify requirement" }, { status: 500 });
+  }
+  if (!category) {
+    return NextResponse.json({ error: "Requirement not found" }, { status: 404 });
+  }
+  if (!canManageCategory(account.user, account.role, category)) {
+    return NextResponse.json(
+      { error: "You can only change requirements that belong to your office or department." },
+      { status: 403 }
+    );
+  }
+  return null;
+}
 
 export async function PUT(request, { params }) {
   try {
@@ -8,7 +38,8 @@ export async function PUT(request, { params }) {
     const body = await request.json();
     const { name, description, isRequired, sortOrder } = body;
 
-    console.log("[CLEARANCE CATEGORIES PUT BODY]", { id, ...body });
+    const denied = await authorizeCategoryChange(request, supabase, id);
+    if (denied) return denied;
 
     if (!name) {
       return NextResponse.json(
@@ -50,7 +81,8 @@ export async function DELETE(request, { params }) {
     const supabase = createSupabaseAdminClient();
     const { id } = await params;
 
-    console.log("[CLEARANCE CATEGORIES DELETE]", { id });
+    const denied = await authorizeCategoryChange(request, supabase, id);
+    if (denied) return denied;
 
     const { error } = await supabase
       .from("clearance_categories")

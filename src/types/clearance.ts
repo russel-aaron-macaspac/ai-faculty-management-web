@@ -98,6 +98,8 @@ export interface ClearanceRequirement {
 export class ClearanceCategory {
   id?: string;
   officeId?: string;
+  /** null = office-wide requirement; set = only applies to that department */
+  departmentId?: string | null;
   officeName?: string;
   name?: string;
   description?: string;

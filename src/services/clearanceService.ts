@@ -73,7 +73,16 @@ export const clearanceService = {
 
   async deleteCategory(id: string) {
     const res = await fetch(`/api/clearances/categories/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Could not remove requirement.');
+    if (!res.ok) {
+      let message = 'Could not remove requirement.';
+      try {
+        const body = await res.json();
+        if (typeof body?.error === 'string') message = body.error;
+      } catch {
+        // Keep the fallback when the server does not return JSON.
+      }
+      throw new Error(message);
+    }
   },
 
   async uploadDocument(
