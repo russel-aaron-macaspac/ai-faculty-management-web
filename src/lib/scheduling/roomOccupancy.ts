@@ -1,8 +1,10 @@
 /**
  * Room occupancy: a narrow, read-only view of which physical rooms are booked
  * and when. Every output object is built field by field from an explicit
- * allow-list so subject, section, faculty, remarks, or any other schedule
- * column can never leak to the caller. Only the owning program's name is shown.
+ * allow-list so faculty, remarks, or any other schedule column can never leak
+ * to the caller. Besides room and time, only the owning
+ * program's name, the subject code/name, and the section are shown; faculty
+ * identity, remarks, status, and ids never leave the server.
  */
 
 export const OCCUPANCY_ROLES = ["program_chair", "dean", "admin"] as const;
@@ -30,6 +32,9 @@ export interface OccupancyBooking extends OccupancyRoom {
   mine: boolean;
   /** Name of the program (department) that owns the booking, when known. */
   programName: string | null;
+  subjectCode: string | null;
+  subjectName: string | null;
+  section: string | null;
 }
 
 export interface RawRoom {
@@ -45,6 +50,8 @@ export interface RawOccupancyRow {
   start_time?: string | null;
   end_time?: string | null;
   status?: string | null;
+  section?: string | null;
+  subject?: { code?: string | null; name?: string | null } | null;
   room?: RawRoom | null;
   faculty?: { department_id?: number | string | null } | null;
 }
@@ -83,6 +90,11 @@ function toCapacity(value: unknown): number | null {
   if (value == null || value === "") return null;
   const capacity = Number(value);
   return Number.isFinite(capacity) ? capacity : null;
+}
+
+function toText(value: unknown): string | null {
+  const text = String(value ?? "").trim();
+  return text ? text : null;
 }
 
 function isOwnDepartment(actor: OccupancyActor, departmentId: unknown): boolean {
@@ -149,6 +161,9 @@ export function toRoomOccupancy(
       programName: row.faculty?.department_id != null
         ? programNames.get(String(row.faculty.department_id)) ?? null
         : null,
+      subjectCode: toText(row.subject?.code),
+      subjectName: toText(row.subject?.name),
+      section: toText(row.section),
     });
   }
   return bookings.sort((left, right) =>

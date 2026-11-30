@@ -10,8 +10,8 @@ import {
   type RawOccupancyRow,
 } from "./roomOccupancy.ts";
 
-const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "mine", "programName", "roomId", "roomName", "startTime"];
-const FORBIDDEN_KEYS = ["subject", "subjectId", "subject_id", "section", "faculty", "faculty_id", "facultyName", "department", "department_id", "departmentId", "remarks", "created_by", "createdBy", "status", "id"];
+const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "mine", "programName", "roomId", "roomName", "section", "startTime", "subjectCode", "subjectName"];
+const FORBIDDEN_KEYS = ["subject", "subjectId", "subject_id", "faculty", "faculty_id", "facultyName", "department", "department_id", "departmentId", "remarks", "created_by", "createdBy", "status", "id"];
 
 const CHAIR_A = { role: "program_chair", departmentId: 1 };
 const CHAIR_B = { role: "program_chair", departmentId: 2 };
@@ -45,6 +45,7 @@ test("only allow-listed fields come out of the occupancy mapper", () => {
   assert.deepEqual(booking, {
     roomId: "12", roomName: "CL-301", equipmentType: "computer", capacity: 40,
     day: "Monday", startTime: "08:00", endTime: "09:30", mine: true, programName: null,
+    subjectCode: "IT 101", subjectName: "Intro to Computing", section: "BSIT 1A",
   });
 });
 
@@ -53,7 +54,7 @@ test("room list mapper emits only allow-listed fields", () => {
   assert.deepEqual(Object.keys(rooms[0]).sort(), ["capacity", "equipmentType", "roomId", "roomName"]);
 });
 
-test("a chair from another department gets no subject, faculty, section, or department fields", () => {
+test("a chair from another department sees the subject and section but no faculty, remarks, or ids", () => {
   const bookings = toRoomOccupancy([row(), row({ start_time: "10:00", end_time: "11:00" })], CHAIR_B);
   assert.equal(bookings.length, 2);
   const serialized = JSON.stringify(bookings);
@@ -61,7 +62,11 @@ test("a chair from another department gets no subject, faculty, section, or depa
     assert.equal(booking.mine, false);
     for (const key of FORBIDDEN_KEYS) assert.equal(key in booking, false, `leaked ${key}`);
   }
-  for (const value of ["IT 101", "Intro to Computing", "BSIT 1A", "Juan", "Cruz", "juan@example.edu", "secret remark"]) {
+  assert.deepEqual(bookings.map((booking) => [booking.subjectCode, booking.subjectName, booking.section]), [
+    ["IT 101", "Intro to Computing", "BSIT 1A"],
+    ["IT 101", "Intro to Computing", "BSIT 1A"],
+  ]);
+  for (const value of ["Juan", "Cruz", "juan@example.edu", "secret remark"]) {
     assert.equal(serialized.includes(value), false, `leaked value ${value}`);
   }
 });

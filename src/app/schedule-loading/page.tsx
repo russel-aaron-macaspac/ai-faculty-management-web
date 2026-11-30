@@ -17,6 +17,7 @@ import { toast } from '@/lib/toast';
 import { FacultyLoadGrid } from '@/components/Facultyloadgrid';
 import { AIScheduleGenerator } from '@/components/AIScheduleGenerator';
 import { RoomAvailabilityPanel } from '@/components/RoomAvailabilityPanel';
+import { AllProgramsRoomSchedule } from '@/components/AllProgramsRoomSchedule';
 import { getScheduleStatusClasses, getScheduleStatusLabel, isApprovedSchedule } from '@/lib/scheduleStatus';
 import { PopupDialog } from '@/components/ui/popup-dialog';
 import { exportFacultyLoad } from '@/lib/scheduleExport';
@@ -174,6 +175,7 @@ function ScheduleLoadingContent() {
   const [isOfficialTimeMinimized, setIsOfficialTimeMinimized] = useState(false);
   const [isApprovalDashboardMinimized, setIsApprovalDashboardMinimized] = useState(false);
   const [isMasterScheduleMinimized, setIsMasterScheduleMinimized] = useState(false);
+  const [masterView, setMasterView] = useState<'program' | 'all'>('program');
   const [selectedFacultyLoading, setSelectedFacultyLoading] = useState(false);
   const [selectedFacultyAvailability, setSelectedFacultyAvailability] = useState<Array<{ day: string; startTime: string; endTime: string }>>([]);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -185,6 +187,8 @@ function ScheduleLoadingContent() {
   const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null);
 
   const canApprove = APPROVAL_ROLES.has(user?.role || '');
+  // Mirrors the room-occupancy endpoint's allow-list.
+  const canViewAllPrograms = ['program_chair', 'dean', 'admin'].includes(user?.role || '');
 
   const loadData = async (currentUser?: LocalUser | null) => {
     setLoading(true);
@@ -983,14 +987,30 @@ function ScheduleLoadingContent() {
         <CardHeader className="cursor-pointer" onClick={() => setIsMasterScheduleMinimized((current) => !current)}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Master Schedule</CardTitle>
+            {canViewAllPrograms && (
+              <div role="tablist" aria-label="Master schedule view" className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs" onClick={(event) => event.stopPropagation()}>
+                {([['program', 'My program'], ['all', 'All programs (by room)']] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={masterView === value}
+                    onClick={() => { setMasterView(value); setIsMasterScheduleMinimized(false); }}
+                    className={`rounded-md px-3 py-1.5 font-medium transition-colors ${masterView === value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <div className="flex flex-wrap gap-3 text-xs text-slate-600" aria-label="Schedule status legend">
+          {masterView === 'program' && <div className="flex flex-wrap gap-3 text-xs text-slate-600" aria-label="Schedule status legend">
             <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-emerald-700/40 bg-emerald-200" /> Approved</span>
             <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-orange-700/40 bg-orange-200" /> Pending</span>
             <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-rose-700/40 bg-rose-200" /> Rejected</span>
-          </div>
+          </div>}
         </CardHeader>
-        {!isMasterScheduleMinimized && <CardContent>{masterScheduleContent}</CardContent>}
+        {!isMasterScheduleMinimized && <CardContent>{masterView === 'all' && canViewAllPrograms ? <AllProgramsRoomSchedule refreshKey={schedules} /> : masterScheduleContent}</CardContent>}
       </Card>
 
       <Dialog

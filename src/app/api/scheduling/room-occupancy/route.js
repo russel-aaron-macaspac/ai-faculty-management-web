@@ -11,14 +11,16 @@ import {
   toRoomOccupancy,
 } from "@/lib/scheduling/roomOccupancy";
 
-// Only the columns needed to place a booking on a room grid and to compute the
-// "mine" flag / program name. No subject, section, remarks, created_by, or faculty identity.
+// Only the columns needed to place a booking on a room grid, compute the "mine"
+// flag / program name, and label the class. No remarks, created_by, or faculty identity.
 const OCCUPANCY_SELECT = `
   room_id,
   day,
   start_time,
   end_time,
   status,
+  section,
+  subject:subjects!schedules_subject_id_fkey (code, name),
   room:rooms!schedules_room_id_fkey (id, name, capacity, equipment_type),
   faculty:users!schedules_faculty_id_fkey (department_id)
 `;

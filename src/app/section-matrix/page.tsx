@@ -13,6 +13,7 @@ import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { getScheduleStatusClasses, getScheduleStatusLabel } from '@/lib/scheduleStatus';
 import { exportScheduleMatrix } from '@/lib/scheduleExport';
 import { getProgramForDepartment } from '@/lib/programCodes';
+import { AllProgramsRoomSchedule } from '@/components/AllProgramsRoomSchedule';
 
 const DAY_ABBREVIATIONS: Record<string, string> = {
   Monday: 'M',
@@ -111,6 +112,7 @@ function SectionMatrixContent() {
   const [yearLevel, setYearLevel] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [roomView, setRoomView] = useState<'program' | 'all'>('program');
 
   useEffect(() => {
     const rawUser = localStorage.getItem('user');
@@ -308,11 +310,29 @@ function SectionMatrixContent() {
       </Card>
       )}
       {user?.role !== 'registrar' && <Card className="room-matrix-card print:hidden">
-        <CardHeader>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <CardTitle>{user?.role === 'registrar' ? 'Room Schedule Matrices' : 'Saved room matrix'}</CardTitle>
+          {user?.role === 'program_chair' && (
+            <div role="tablist" aria-label="Room matrix view" className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs">
+              {([['program', 'My program'], ['all', 'All programs (by room)']] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={roomView === value}
+                  onClick={() => setRoomView(value)}
+                  className={`rounded-md px-3 py-1.5 font-medium transition-colors ${roomView === value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </CardHeader>
         <CardContent className="print:p-0">
-          {loading ? (
+          {roomView === 'all' && user?.role === 'program_chair' ? (
+            <AllProgramsRoomSchedule refreshKey={schedules} />
+          ) : loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-slate-500">
               <Loader2 className="h-5 w-5 animate-spin" /> Loading saved room schedules...
             </div>

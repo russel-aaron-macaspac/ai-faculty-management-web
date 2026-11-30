@@ -12,6 +12,7 @@ import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { parseNeedsAttentionItems, UNPLACED_CAUSE_LABELS, type NeedsAttentionItem, type UnplacedCause } from '@/lib/scheduling/unplacedSummary';
 import { parseWaitlistEntries, waitlistToSelections, type WaitlistEntry } from '@/lib/scheduling/waitlist';
+import { buildProgramColorMap, colorForProgram, type ProgramColor } from '@/lib/scheduling/programColors';
 import {
   AI_SCHEDULE_STORAGE_VERSIONS,
   aiScheduleStorageKey,
@@ -36,7 +37,54 @@ type SubjectAssignment = Subject & { deliveryMode: DeliveryMode; sectionIds: str
 type Room = { id: string; name: string; capacity: number; equipment_type?: string | null };
 type Faculty = { id: string; name: string; role: string; statusOfAppointment?: string | null };
 type Section = { id: string; name: string; year_level?: string | number | null };
-type GeneratedRow = { localId: string; subjectId: string | null; facultyId: string; facultyName: string; code: string; name: string; day: string; startTime: string; endTime: string; section: string; roomId: string; roomName: string; units: string; lectureContactHours: string; labContactHours: string; classSize: string; loadType: LoadType; status: RowStatus; statusMessage?: string; isSaved?: boolean; deliveryMode?: DeliveryMode };
+type GeneratedRow = { localId: string; subjectId: string | null; facultyId: string; facultyName: string; code: string; name: string; day: string; startTime: string; endTime: string; section: string; roomId: string; roomName: string; units: string; lectureContactHours: string; labContactHours: string; classSize: string; loadType: LoadType; status: RowStatus; statusMessage?: string; isSaved?: boolean; deliveryMode?: DeliveryMode; isOtherProgram?: boolean; otherSection?: string };
+
+type OtherProgramBooking = { roomId: string; roomName: string; day: string; startTime: string; endTime: string; mine: boolean; programName: string | null; subjectCode?: string | null; subjectName?: string | null; section?: string | null };
+
+// Other programs' saved classes, redacted to room + time + program name by /api/scheduling/room-occupancy.
+async function loadOtherProgramBookings(): Promise<OtherProgramBooking[]> {
+  try {
+    const response = await fetch('/api/scheduling/room-occupancy', { cache: 'no-store' });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    const bookings: OtherProgramBooking[] = Array.isArray(payload?.data?.bookings) ? payload.data.bookings : [];
+    return bookings.filter((booking) => !booking.mine);
+  } catch {
+    return [];
+  }
+}
+
+function toOtherProgramRows(bookings: OtherProgramBooking[], ownRows: GeneratedRow[]): GeneratedRow[] {
+  const ownSlots = new Set(ownRows.map((row) => `${row.roomId}|${row.day}|${row.startTime.slice(0, 5)}|${row.endTime.slice(0, 5)}`));
+  return bookings
+    .filter((booking) => !ownSlots.has(`${booking.roomId}|${booking.day}|${booking.startTime}|${booking.endTime}`))
+    .map((booking, index) => ({
+      localId: `other-${booking.roomId}-${booking.day}-${booking.startTime}-${index}`,
+      subjectId: null,
+      // Unique placeholder so other programs' rows never look like a faculty double-booking.
+      facultyId: `other-program-${index}`,
+      facultyName: booking.programName || 'Another program',
+      code: booking.subjectCode || '',
+      name: booking.subjectName || 'Booked by another program',
+      day: booking.day,
+      startTime: booking.startTime,
+      endTime: booking.endTime,
+      // Kept out of `section` so another program's section never reads as a section clash.
+      section: '',
+      otherSection: booking.section || '',
+      roomId: booking.roomId,
+      roomName: booking.roomName,
+      units: '',
+      lectureContactHours: '',
+      labContactHours: '',
+      classSize: '',
+      loadType: 'regular',
+      status: 'saved',
+      isSaved: true,
+      isOtherProgram: true,
+      deliveryMode: 'on-campus',
+    }));
+}
 type AISuggestedPlacement = Omit<GeneratedRow, 'localId' | 'status'>;
 type Recommendation = { id: string; generated: Array<Omit<GeneratedRow, 'localId' | 'status'>>; onlineGenerated?: Array<Omit<GeneratedRow, 'localId' | 'status'>>; unplaced: Array<{ code: string; name: string; reason: string; section?: string; facultyId?: string; suggestion?: string }>; summary: { conflicts: number; scheduled: number; total: number; workload: string; notes: string } };
 type LastGeneration = { generatedAt: string; placedCount: number; totalCount: number; items: NeedsAttentionItem[] };
@@ -204,9 +252,11 @@ function findSuggestedSlot(row: GeneratedRow, rows: GeneratedRow[], availability
   return null;
 }
 
-function ScheduleRoomBoard({ rows, allRows, onUpdate, onDelete, color, savedColor, readOnly, facultyAvailability }: Readonly<{ rows: GeneratedRow[]; allRows: GeneratedRow[]; onUpdate: (localId: string, field: keyof GeneratedRow, value: string) => void; onDelete: (localId: string) => void; color: string; savedColor: string; readOnly: boolean; facultyAvailability: Record<string, Array<{ day: string; startTime: string; endTime: string }>> }>) {
+function ScheduleRoomBoard({ rows, allRows, onUpdate, onDelete, color, savedColor, readOnly, facultyAvailability, programColors }: Readonly<{ rows: GeneratedRow[]; allRows: GeneratedRow[]; programColors: Map<string, ProgramColor>; onUpdate: (localId: string, field: keyof GeneratedRow, value: string) => void; onDelete: (localId: string) => void; color: string; savedColor: string; readOnly: boolean; facultyAvailability: Record<string, Array<{ day: string; startTime: string; endTime: string }>> }>) {
   const conflictingRows = rows.filter((row) => allRows.some((other) => (
     row.localId !== other.localId
+      // Saved classes are already settled; only flag another program's booking against new rows.
+      && !((row.isOtherProgram || other.isOtherProgram) && row.isSaved && other.isSaved)
       && row.day === other.day
       && overlaps(boardMinutes(row.startTime), boardMinutes(row.endTime), boardMinutes(other.startTime), boardMinutes(other.endTime))
       && (row.facultyId === other.facultyId || row.roomId === other.roomId || (row.section && row.section === other.section))
@@ -214,7 +264,7 @@ function ScheduleRoomBoard({ rows, allRows, onUpdate, onDelete, color, savedColo
 
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white shadow-sm">
-        {conflictingRows.length > 0 && <div className="border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><div className="font-semibold">Conflict preview</div>{[...new Map(conflictingRows.map((row) => [row.localId, row])).values()].map((row) => { const suggestion = findSuggestedSlot(row, allRows, facultyAvailability[row.facultyId] || []); const types = conflictTypes(row, allRows); return <div key={row.localId} className="py-0.5">{row.code}{row.section ? ` (${row.section})` : ''} on {row.day} {formatBoardTime(boardMinutes(row.startTime))}-{formatBoardTime(boardMinutes(row.endTime))}. <span className="font-semibold">Conflict type:</span> {types.join(', ') || 'Schedule'}{types.length > 0 && '. '}<span className="font-semibold">Suggested open slot:</span> {suggestion ? suggestion.label : 'No open slot found in this faculty availability.'}{suggestion && !readOnly && <Button type="button" size="sm" variant="outline" className="ml-2 h-6 px-2 text-[11px]" onClick={() => { onUpdate(row.localId, 'day', suggestion.day); onUpdate(row.localId, 'startTime', suggestion.startTime); onUpdate(row.localId, 'endTime', suggestion.endTime); }}>Apply slot</Button>}</div>; })}</div>}
+        {conflictingRows.length > 0 && <div className="border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><div className="font-semibold">Conflict preview</div>{[...new Map(conflictingRows.filter((row) => !row.isOtherProgram).map((row) => [row.localId, row])).values()].map((row) => { const suggestion = findSuggestedSlot(row, allRows, facultyAvailability[row.facultyId] || []); const types = conflictTypes(row, allRows); return <div key={row.localId} className="py-0.5">{row.code}{row.section ? ` (${row.section})` : ''} on {row.day} {formatBoardTime(boardMinutes(row.startTime))}-{formatBoardTime(boardMinutes(row.endTime))}. <span className="font-semibold">Conflict type:</span> {types.join(', ') || 'Schedule'}{types.length > 0 && '. '}<span className="font-semibold">Suggested open slot:</span> {suggestion ? suggestion.label : 'No open slot found in this faculty availability.'}{suggestion && !readOnly && <Button type="button" size="sm" variant="outline" className="ml-2 h-6 px-2 text-[11px]" onClick={() => { onUpdate(row.localId, 'day', suggestion.day); onUpdate(row.localId, 'startTime', suggestion.startTime); onUpdate(row.localId, 'endTime', suggestion.endTime); }}>Apply slot</Button>}</div>; })}</div>}
       <table className="w-full min-w-260 table-fixed border-collapse text-xs">
         <thead>
           <tr className="bg-slate-100 text-slate-800">
@@ -236,6 +286,17 @@ function ScheduleRoomBoard({ rows, allRows, onUpdate, onDelete, color, savedColo
                 const span = Math.max(1, Math.ceil((boardMinutes(row.endTime) - boardMinutes(row.startTime)) / 30));
                 const slotHeight = 40;
                 const hasConflict = conflictingRows.some((candidate) => candidate.localId === row.localId);
+                if (row.isOtherProgram) {
+                  const programColor = colorForProgram(programColors, row.facultyName);
+                  return <td key={`${day}-${slot}`} rowSpan={span} style={{ height: `${span * slotHeight}px` }} className={`border border-slate-300 px-2 py-0 align-top ${hasConflict ? 'bg-rose-100' : 'bg-slate-50'}`}>
+                    <div style={{ minHeight: `${span * slotHeight}px`, color: programColor.text, borderColor: hasConflict ? undefined : programColor.border, backgroundColor: hasConflict ? '#fca5a5' : programColor.background, backgroundImage: hasConflict ? undefined : 'repeating-linear-gradient(135deg, transparent 0 8px, rgba(255,255,255,0.35) 8px 16px)' }} className={`flex h-full flex-col gap-1 rounded-lg border border-dashed p-2.5 text-left ${hasConflict ? 'border-rose-700 ring-2 ring-rose-400' : ''}`} title={`${row.facultyName} already booked this room`}>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide">{row.facultyName}</div>
+                      <div className="font-semibold leading-tight">{row.name}</div>
+                      {(row.code || row.otherSection) && <div className="text-[11px]">{[row.code, row.otherSection].filter(Boolean).join(' · ')}</div>}
+                      <div className="text-[11px] opacity-80">{formatBoardTime(boardMinutes(row.startTime))} - {formatBoardTime(boardMinutes(row.endTime))}</div>
+                    </div>
+                  </td>;
+                }
                 return <td key={`${day}-${slot}`} rowSpan={span} style={{ height: `${span * slotHeight}px` }} className={`border border-slate-300 px-2 py-0 align-top text-slate-900 ${hasConflict ? 'bg-rose-100' : 'bg-slate-50'}`}>
                   <div style={{ minHeight: `${span * slotHeight}px`, backgroundColor: hasConflict ? '#fca5a5' : row.isSaved ? savedColor : color }} className={`flex h-full flex-col gap-2 rounded-lg border p-2.5 text-left shadow-sm ${hasConflict ? 'border-rose-700 ring-2 ring-rose-400' : 'border-slate-700/40'}`}>
                     <div className="flex items-start justify-between gap-1">
@@ -424,7 +485,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   };
 
   // Hide entries that have since been scheduled (e.g. placed manually) or whose faculty left meta.
-  const needsAttentionItems = filterUnscheduled(lastGeneration?.items || [], savedRows, metaFacultyIds);
+  const needsAttentionItems = filterUnscheduled(lastGeneration?.items || [], savedRows.filter((row) => !row.isOtherProgram), metaFacultyIds);
 
   const onlineAssignments = selectedFacultyIds.flatMap((facultyId) => {
     const faculty = faculties.find((item) => item.id === facultyId);
@@ -437,9 +498,12 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     let cancelled = false;
     const loadRoomSchedules = async () => {
       try {
-        const schedules = await scheduleService.getSchedules(undefined, createdBy ? { id: createdBy, role: creatorRole } : undefined);
+        const [schedules, otherProgramBookings] = await Promise.all([
+          scheduleService.getSchedules(undefined, createdBy ? { id: createdBy, role: creatorRole } : undefined),
+          loadOtherProgramBookings(),
+        ]);
         if (cancelled) return;
-        setSavedRows(schedules.filter((schedule) => schedule.status !== 'rejected').map((schedule) => ({
+        const ownRows: GeneratedRow[] = schedules.filter((schedule) => schedule.status !== 'rejected').map((schedule) => ({
           localId: `saved-${schedule.id}`,
           subjectId: schedule.subjectId,
           facultyId: schedule.facultyId,
@@ -460,7 +524,8 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
           status: 'saved',
           isSaved: true,
           deliveryMode: isPhysicalRoom(schedule.room?.name) ? 'on-campus' : 'online',
-        })));
+        }));
+        setSavedRows([...ownRows, ...toOtherProgramRows(otherProgramBookings, ownRows)]);
       } catch {
         if (!cancelled) setSavedRows([]);
       }
@@ -1024,6 +1089,7 @@ function ScheduleBoard({ rows, onUpdate, onDelete, color, readOnly = false, facu
   const onlineRows = rows.filter((row) => !isPhysicalRoom(row.roomName));
   const [collapsedRooms, setCollapsedRooms] = useState<Set<string>>(new Set());
   const [onlineCollapsed, setOnlineCollapsed] = useState(false);
+  const programColors = buildProgramColorMap(physicalRows.filter((row) => row.isOtherProgram).map((row) => row.facultyName));
   const roomGroups = [...new Set(physicalRows.map((row) => `${row.roomId}::${row.roomName}`))].map((group) => {
     const separator = group.indexOf('::');
     const roomId = group.slice(0, separator);
@@ -1038,7 +1104,7 @@ function ScheduleBoard({ rows, onUpdate, onDelete, color, readOnly = false, facu
     return next;
   });
 
-  return <div className="space-y-4">{onlineRows.length > 0 && <div className="rounded-lg border border-sky-200 bg-sky-50 p-2"><button type="button" onClick={() => setOnlineCollapsed((current) => !current)} className="flex w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm font-semibold text-sky-900 hover:bg-white/70" aria-expanded={!onlineCollapsed}><span>Online Matrix <span className="ml-1 text-xs font-normal text-sky-700">({onlineRows.length} schedule{onlineRows.length === 1 ? '' : 's'})</span></span>{onlineCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}</button>{!onlineCollapsed && <div className="mt-1"><ScheduleOnlineBoard rows={onlineRows} onUpdate={onUpdate} onDelete={onDelete} color={color} readOnly={readOnly} /></div>}</div>}{roomGroups.map((group) => {
+  return <div className="space-y-4">{(physicalRows.length > 0) && <ScheduleColorLegend color={color} hasSaved={physicalRows.some((row) => row.isSaved && !row.isOtherProgram)} programColors={programColors} />}{onlineRows.length > 0 && <div className="rounded-lg border border-sky-200 bg-sky-50 p-2"><button type="button" onClick={() => setOnlineCollapsed((current) => !current)} className="flex w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm font-semibold text-sky-900 hover:bg-white/70" aria-expanded={!onlineCollapsed}><span>Online Matrix <span className="ml-1 text-xs font-normal text-sky-700">({onlineRows.length} schedule{onlineRows.length === 1 ? '' : 's'})</span></span>{onlineCollapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}</button>{!onlineCollapsed && <div className="mt-1"><ScheduleOnlineBoard rows={onlineRows} onUpdate={onUpdate} onDelete={onDelete} color={color} readOnly={readOnly} /></div>}</div>}{roomGroups.map((group) => {
     const roomKey = group.roomId || group.roomName;
     const collapsed = collapsedRooms.has(roomKey);
     return <div key={roomKey} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
@@ -1046,7 +1112,17 @@ function ScheduleBoard({ rows, onUpdate, onDelete, color, readOnly = false, facu
         <span>{group.roomName} <span className="ml-1 text-xs font-normal text-slate-500">({group.rows.length} schedule{group.rows.length === 1 ? '' : 's'})</span></span>
         {collapsed ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
       </button>
-          {!collapsed && <div className="mt-2"><ScheduleRoomBoard rows={group.rows} allRows={physicalRows} onUpdate={onUpdate} onDelete={onDelete} color={color} savedColor="#cbd5e1" readOnly={readOnly} facultyAvailability={facultyAvailability} /></div>}
+          {!collapsed && <div className="mt-2"><ScheduleRoomBoard rows={group.rows} allRows={physicalRows} onUpdate={onUpdate} onDelete={onDelete} color={color} savedColor="#cbd5e1" readOnly={readOnly} facultyAvailability={facultyAvailability} programColors={programColors} /></div>}
     </div>;
   })}</div>;
+}
+
+function ScheduleColorLegend({ color, hasSaved, programColors }: Readonly<{ color: string; hasSaved: boolean; programColors: Map<string, ProgramColor> }>) {
+  return <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600" aria-label="Schedule color legend">
+    <span className="font-semibold uppercase tracking-wide text-slate-500">Legend</span>
+    <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border border-slate-700/40" style={{ backgroundColor: color }} /> This schedule</span>
+    {hasSaved && <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border border-slate-400 bg-slate-300" /> Your program (saved)</span>}
+    {[...programColors.entries()].map(([name, programColor]) => <span key={name} className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border border-dashed" style={{ backgroundColor: programColor.background, borderColor: programColor.border }} /> {name}</span>)}
+    {programColors.size > 0 && <span className="text-slate-400">Striped = booked by another program</span>}
+  </div>;
 }
