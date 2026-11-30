@@ -50,17 +50,17 @@ function RoomWeekGrid({ room, bookings }: Readonly<{ room: OccupancyRoom; bookin
         </div>
       </div>
       <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
-        <table className="w-full min-w-[760px] table-fixed border-collapse text-xs">
+        <table className="w-full min-w-[820px] table-fixed border-collapse text-xs">
           <thead>
             <tr className="bg-slate-100 text-slate-800">
-              <th className="w-24 border border-slate-300 px-2 py-2 text-center font-bold uppercase">Time</th>
+              <th className="w-40 min-w-[10rem] whitespace-nowrap border border-slate-300 px-2 py-2 text-center font-bold uppercase">Time</th>
               {GRID_DAYS.map((day) => <th key={day} className="border border-slate-300 px-2 py-2 text-center font-bold uppercase">{day}</th>)}
             </tr>
           </thead>
           <tbody>
             {GRID_SLOTS.map((slot) => (
               <tr key={slot} className="h-8">
-                <th className="whitespace-nowrap border border-slate-300 bg-slate-50 px-2 text-center font-semibold text-slate-600">{formatSlot(slot)}</th>
+                <th className="whitespace-nowrap border border-slate-300 bg-slate-50 px-2 text-center font-semibold text-slate-600">{formatSlot(slot)} - {formatSlot(slot + 30)}</th>
                 {GRID_DAYS.map((day) => {
                   const covering = bookings.filter((booking) => booking.day === day && toMinutes(booking.startTime) < slot + 30 && toMinutes(booking.endTime) > slot);
                   if (covering.length === 0) return <td key={day} className="border border-slate-200 bg-white" aria-label="Free" />;

@@ -88,14 +88,14 @@ function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Booking[]; co
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white shadow-sm">
       <div className="min-w-[960px] text-xs">
-        <div className="grid grid-cols-[8rem_repeat(6,minmax(0,1fr))] bg-slate-100 text-slate-800">
+        <div className="grid grid-cols-[10rem_repeat(6,minmax(0,1fr))] bg-slate-100 text-slate-800">
           <div className="border border-slate-300 px-2 py-3 text-center font-bold uppercase">Time</div>
           {DAYS.map((day) => <div key={day} className="border border-slate-300 px-2 py-3 text-center font-bold uppercase">{day}</div>)}
         </div>
-        <div className="grid grid-cols-[8rem_repeat(6,minmax(0,1fr))]">
+        <div className="grid grid-cols-[10rem_repeat(6,minmax(0,1fr))]">
           <div>
             {BOARD_SLOTS.map((slot) => (
-              <div key={slot} style={{ height: SLOT_HEIGHT }} className="flex items-center justify-center whitespace-nowrap border border-t-0 border-slate-300 bg-slate-50 px-2 font-semibold text-slate-600">{formatClock(slot)}</div>
+              <div key={slot} style={{ height: SLOT_HEIGHT }} className="flex items-center justify-center whitespace-nowrap border border-t-0 border-slate-300 bg-slate-50 px-2 font-semibold text-slate-600">{formatClock(slot)} - {formatClock(slot + 30)}</div>
             ))}
           </div>
           {DAYS.map((day) => (
