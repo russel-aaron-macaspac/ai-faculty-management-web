@@ -44,9 +44,13 @@ async function confirmProject(projectRef) {
 }
 
 function parseArguments() {
-  const unknown = process.argv.slice(2).filter((argument) => argument !== "--confirm");
+  const known = new Set(["--confirm", "--rooms-only"]);
+  const unknown = process.argv.slice(2).filter((argument) => !known.has(argument));
   if (unknown.length > 0) throw new Error(`Unknown argument(s): ${unknown.join(" ")}`);
-  return { confirmed: process.argv.includes("--confirm") };
+  return {
+    confirmed: process.argv.includes("--confirm"),
+    roomsOnly: process.argv.includes("--rooms-only"),
+  };
 }
 
 async function fetchPaged(queryForPage, label) {
@@ -210,6 +214,49 @@ async function inspectRows(supabase) {
   };
 }
 
+async function inspectRoomRows(supabase) {
+  const users = await fetchPaged(
+    (from, to) => supabase
+      .from("users")
+      .select("user_id, supabase_id, role")
+      .in("department_id", DEPARTMENT_IDS)
+      .like("email", "%@example.test")
+      .like("first_name", "TEST%")
+      .range(from, to),
+    "marked public.users rows",
+  );
+  const rooms = await fetchPaged(
+    (from, to) => supabase
+      .from("rooms")
+      .select("id, name")
+      .like("name", "TEST-ROOM-STRESS-%")
+      .range(from, to),
+    "marked rooms",
+  );
+
+  const userIdSet = new Set(users.map((user) => user.user_id).filter((id) => id != null).map(String));
+  const testFaculty = users.filter((user) => user.role === "faculty");
+  const facultyUserIdSet = new Set(testFaculty.map((user) => user.user_id).filter((id) => id != null).map(String));
+  const facultyAuthIdSet = new Set(testFaculty.map((user) => user.supabase_id).filter(Boolean).map(String));
+  const isTestOwned = (schedule) =>
+    facultyUserIdSet.has(String(schedule.faculty_id))
+    || facultyAuthIdSet.has(String(schedule.faculty_id_uuid))
+    || userIdSet.has(String(schedule.created_by));
+
+  const schedules = await fetchScheduleRowsByValues(supabase, "room_id", rooms.map((room) => room.id));
+
+  return {
+    users: [],
+    subjects: [],
+    sections: [],
+    rooms,
+    availability: [],
+    schedulesToDelete: schedules.filter(isTestOwned),
+    blockingSchedules: schedules.filter((schedule) => !isTestOwned(schedule)),
+    testAuthUsers: [],
+  };
+}
+
 function showDryRun(plan) {
   console.log("\nDry run - no rows will be deleted:");
   const tables = [
@@ -257,7 +304,7 @@ async function performCleanup(supabase, plan) {
 }
 
 async function main() {
-  const { confirmed } = parseArguments();
+  const { confirmed, roomsOnly } = parseArguments();
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!supabaseUrl) throw new Error("NEXT_PUBLIC_SUPABASE_URL is required");
@@ -269,7 +316,7 @@ async function main() {
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const plan = await inspectRows(supabase);
+  const plan = roomsOnly ? await inspectRoomRows(supabase) : await inspectRows(supabase);
   showDryRun(plan);
 
   if (!confirmed) {

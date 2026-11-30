@@ -291,14 +291,6 @@ function makeSections(program, count) {
   }));
 }
 
-function makeRooms(count) {
-  return Array.from({ length: count }, (_, index) => ({
-    name: `TEST-ROOM-STRESS-${String(index + 1).padStart(2, "0")}`,
-    capacity: 30 + (index % 3) * 10,
-    equipment_type: index % 2 === 0 ? "computer" : null,
-  }));
-}
-
 function makeAvailability(accounts) {
   return accounts
     .filter((account) => account.role === "faculty")
@@ -360,14 +352,6 @@ async function seedSections(supabase, expectedRows) {
   return { created: missing.length, skipped: expectedRows.length - missing.length };
 }
 
-async function seedRooms(supabase, expectedRows) {
-  const existingRows = await fetchByValues(supabase, "rooms", "name", "name", expectedRows.map((row) => row.name));
-  const existingNames = new Set(existingRows.map((row) => row.name));
-  const missing = expectedRows.filter((row) => !existingNames.has(row.name));
-  await insertBatches(supabase, "rooms", missing);
-  return { created: missing.length, skipped: expectedRows.length - missing.length };
-}
-
 function availabilityKey(row) {
   return [
     row.faculty_id,
@@ -400,7 +384,6 @@ async function main() {
     pending: readCount("PENDING_COUNT", 2, { maximum: 100 }),
     subjects: readCount("SUBJECTS_PER_PROGRAM", 20, { maximum: 500 }),
     sections: readCount("SECTIONS_PER_PROGRAM", 4, { minimum: 3, maximum: 4 }),
-    rooms: readCount("TEST_ROOM_COUNT", 4, { minimum: 1, maximum: 20 }),
   };
   if (counts.subjects < 1) throw new Error("SUBJECTS_PER_PROGRAM must be at least 1");
 
@@ -427,12 +410,10 @@ async function main() {
   const accountSummary = await provisionAccounts(supabase, accounts, password);
   const subjectRows = PROGRAMS.flatMap((program) => makeSubjects(program, counts.subjects));
   const sectionRows = PROGRAMS.flatMap((program) => makeSections(program, counts.sections));
-  const roomRows = makeRooms(counts.rooms);
   const availabilityRows = makeAvailability(accounts);
 
   const subjectSummary = await seedSubjects(supabase, subjectRows);
   const sectionSummary = await seedSections(supabase, sectionRows);
-  const roomSummary = await seedRooms(supabase, roomRows);
   const availabilitySummary = await seedAvailability(supabase, availabilityRows);
 
   console.log("\nSeed summary:");
@@ -440,7 +421,6 @@ async function main() {
   console.log(`public.users: ${accountSummary.profilesCreated} created, ${accountSummary.skipped} already present`);
   console.log(`subjects: ${subjectSummary.created} created, ${subjectSummary.skipped} already present`);
   console.log(`sections: ${sectionSummary.created} created, ${sectionSummary.skipped} already present`);
-  console.log(`rooms: ${roomSummary.created} created, ${roomSummary.skipped} already present`);
   console.log(`faculty_availability: ${availabilitySummary.created} created, ${availabilitySummary.skipped} already present`);
 }
 
