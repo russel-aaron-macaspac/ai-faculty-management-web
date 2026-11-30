@@ -556,7 +556,7 @@ function ProgramChairApprovalsContent() {
             </div>
           )}
           {selectedRecord && (
-            <DialogFooter>
+            <DialogFooter className="flex-row flex-wrap items-start">
               <Button type="button" variant="outline" onClick={() => { setRemarkRecord(selectedRecord); setRemarkText(''); setSelectedRecord(null); }}>
                 <MessageSquare className="mr-2 h-4 w-4" />Remarks
               </Button>
@@ -564,12 +564,12 @@ function ProgramChairApprovalsContent() {
                 <X className="mr-2 h-4 w-4" />Reject
               </Button>
               <div className="flex flex-col items-end gap-1">
-                <span className="text-xs text-slate-500">
+                <Button type="button" className="bg-emerald-600 hover:bg-emerald-700" disabled={!selectedDecisionSummary.allApproved || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => requestFinalDecision('approved')}>
+                  <Check className="mr-2 h-4 w-4" />Approve
+                </Button>
+                <span className="whitespace-nowrap text-xs text-slate-500">
                   {selectedDecisionSummary.approvedCount} of {selectedDecisionSummary.total} files approved
                 </span>
-                <Button type="button" className="bg-emerald-600 hover:bg-emerald-700" disabled={!selectedDecisionSummary.allApproved || selectedRecord.status === 'approved' || selectedRecord.status === 'rejected' || actionLoadingId === selectedRecord.id} onClick={() => requestFinalDecision('approved')}>
-                <Check className="mr-2 h-4 w-4" />Approve
-                </Button>
               </div>
             </DialogFooter>
           )}
