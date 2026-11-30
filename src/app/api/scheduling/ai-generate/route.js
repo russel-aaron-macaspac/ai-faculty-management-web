@@ -97,6 +97,14 @@ function scheduleSections(schedule) {
     .filter(Boolean);
 }
 
+// Bookings flagged `foreign` belong to another program; their sections are
+// already nulled and they are only ever described as "another program".
+function describeBusyRoom(entry) {
+  const ownSections = [...new Set(entry.bookings.filter((booking) => !booking.foreign).flatMap((booking) => booking.sections))];
+  const occupants = entry.bookings.some((booking) => booking.foreign) ? [...ownSections, "another program"] : ownSections;
+  return `${entry.room.name} by ${occupants.join(", ") || "another class"}`;
+}
+
 function orderRequestedClasses(requestedClasses, windowsByFaculty) {
   return [...requestedClasses].sort((left, right) => (
     Number(right.isPartTime) - Number(left.isPartTime)
@@ -221,7 +229,7 @@ function generateDeterministic({ requestedClasses, rooms, windowsByFaculty, exis
     facultyId,
     bookings.map((booking) => ({ ...booking })),
   ]));
-  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
+  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign) }));
   const sectionBookings = existingSchedules.map((schedule) => ({ day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
   const dayLoad = new Map();
   for (const schedule of existingSchedules) {
@@ -287,7 +295,7 @@ function cloneFacultyBookings(facultyBookingsInit) {
 
 function createBookingState(existingSchedules, facultyBookingsInit) {
   const facultyBookings = cloneFacultyBookings(facultyBookingsInit);
-  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
+  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign) }));
   const sectionBookings = existingSchedules.map((schedule) => ({ day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
   const dayLoad = new Map();
   for (const schedule of existingSchedules) {
@@ -379,7 +387,7 @@ function diagnoseUnplaced({ requested, rooms, facultyWindows, facultyBookings, r
           slot: formatSlot(day, start, end),
           blocker: primaryReason,
           details: primaryReason === "allEligibleRoomsBusy"
-            ? busyRooms.map((entry) => `${entry.room.name} by ${entry.bookings.flatMap((booking) => booking.sections).join(", ") || "another class"}`)
+            ? busyRooms.map((entry) => describeBusyRoom(entry))
             : primaryReason === "sectionConflict"
               ? sectionConflictBookings.flatMap((booking) => booking.sections)
               : facultyConflictBookings.map((booking) => `${toTime(booking.start)}-${toTime(booking.end)}`),
@@ -387,7 +395,7 @@ function diagnoseUnplaced({ requested, rooms, facultyWindows, facultyBookings, r
       }
       if (reasons.length === 1 && nearMisses.length < 3) {
         const detail = primaryReason === "allEligibleRoomsBusy"
-          ? `all ${eligibleRooms.length} eligible rooms are occupied: ${busyRooms.map((entry) => `${entry.room.name} by ${entry.bookings.flatMap((booking) => booking.sections).join(", ") || "another class"}`).join(", ")}`
+          ? `all ${eligibleRooms.length} eligible rooms are occupied: ${busyRooms.map((entry) => describeBusyRoom(entry)).join(", ")}`
           : primaryReason === "sectionConflict"
             ? `section ${requested.section} is occupied by ${sectionConflictBookings.flatMap((booking) => booking.sections).join(", ")}`
             : `the faculty has a conflicting booking at ${facultyConflictBookings.map((booking) => `${toTime(booking.start)}-${toTime(booking.end)}`).join(", ")}`;
@@ -1144,7 +1152,7 @@ export async function POST(request) {
       if (error) throw error;
       existingSchedules = (data || []).map((schedule) => (
         actor.role === "program_chair" && String(schedule.faculty?.department_id) !== String(actor.departmentId)
-          ? { ...schedule, section: null }
+          ? { ...schedule, section: null, foreign: true }
           : schedule
       ));
     }

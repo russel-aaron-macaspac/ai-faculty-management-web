@@ -114,7 +114,7 @@ export async function detectScheduleConflicts(supabase, payload) {
       status,
       subject:subjects!schedules_subject_id_fkey (code, name),
       room:rooms!schedules_room_id_fkey (name),
-      faculty:users!schedules_faculty_id_fkey (first_name, middle_name, last_name)
+      faculty:users!schedules_faculty_id_fkey (first_name, middle_name, last_name, department_id)
     `)
     .eq("day", day)
     .neq("status", "rejected");

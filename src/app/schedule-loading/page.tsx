@@ -16,6 +16,7 @@ import { isFacultyLikeRole } from '@/lib/roleConfig';
 import { toast } from '@/lib/toast';
 import { FacultyLoadGrid } from '@/components/Facultyloadgrid';
 import { AIScheduleGenerator } from '@/components/AIScheduleGenerator';
+import { RoomAvailabilityPanel } from '@/components/RoomAvailabilityPanel';
 import { getScheduleStatusClasses, getScheduleStatusLabel, isApprovedSchedule } from '@/lib/scheduleStatus';
 import { PopupDialog } from '@/components/ui/popup-dialog';
 import { exportFacultyLoad } from '@/lib/scheduleExport';
@@ -975,6 +976,8 @@ function ScheduleLoadingContent() {
           </CardContent>}
         </Card>
       )}
+
+      <RoomAvailabilityPanel />
 
       <Card className={isMasterScheduleMinimized ? 'cursor-pointer' : undefined} onClick={isMasterScheduleMinimized ? () => setIsMasterScheduleMinimized(false) : undefined}>
         <CardHeader className="cursor-pointer" onClick={() => setIsMasterScheduleMinimized((current) => !current)}>

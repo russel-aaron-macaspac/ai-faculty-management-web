@@ -13,6 +13,7 @@ import { ChevronDown, ChevronUp, Loader2, Plus, Trash2, AlertTriangle, CheckCirc
 import { scheduleService } from '@/services/scheduleService';
 import { toast } from '@/lib/toast';
 import { formatTimeToTwelveHour } from '@/lib/timeUtils';
+import { describeRoomConflict, getExistingScheduleLabel } from '@/lib/scheduling/conflictRedaction';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -163,16 +164,6 @@ function formatConflictTime(startTime: unknown, endTime: unknown): string {
   return start && end ? `${formatTimeToTwelveHour(start)} - ${formatTimeToTwelveHour(end)}` : 'the submitted time';
 }
 
-function getExistingScheduleLabel(detail: Record<string, unknown>): string {
-  const subject = detail.subject as { code?: string; name?: string } | null | undefined;
-  const code = subject?.code || 'Another class';
-  const name = subject?.name ? ` - ${subject.name}` : '';
-  const section = detail.section ? ` (${String(detail.section)})` : '';
-  const faculty = detail.faculty as { first_name?: string; middle_name?: string; last_name?: string } | null | undefined;
-  const facultyName = [faculty?.first_name, faculty?.middle_name, faculty?.last_name].filter(Boolean).join(' ');
-  return `${code}${name}${section}${facultyName ? `, assigned to ${facultyName}` : ''}`;
-}
-
 function buildConflictGuidance(
   row: LoadRow,
   facultyName: string,
@@ -192,7 +183,7 @@ function buildConflictGuidance(
     }
     if (item.conflict_type === 'room') {
       return item.details.map((detail) =>
-        `Room conflict: ${String((detail.room as { name?: string } | null | undefined)?.name || row.roomName)} is occupied by ${getExistingScheduleLabel(detail)} on ${String(detail.day || row.day)} at ${formatConflictTime(detail.start_time, detail.end_time)}. Choose another room or time.`
+        describeRoomConflict(detail, { roomName: row.roomName, day: row.day }, formatConflictTime)
       );
     }
     if (item.conflict_type === 'availability') {
