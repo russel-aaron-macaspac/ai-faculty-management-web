@@ -10,6 +10,7 @@ import { redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
 import { recordAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { resolveUserDisplayName } from "@/lib/userDisplay";
+import { markWaitlistScheduled } from "@/lib/scheduling/waitlistStore";
 
 function normalizeRoomName(value) {
   const name = String(value || "").trim();
@@ -598,6 +599,9 @@ export async function POST(request) {
       console.error("[SCHEDULING POST ERROR] No row returned after insert");
       return NextResponse.json({ error: "Schedule insert returned no data" }, { status: 500 });
     }
+
+    // The class has a room now, so it no longer waits on the room waiting list.
+    await markWaitlistScheduled(supabase, { subjectId, section });
 
     await recordAuditEvent(supabase, {
       actorName: body.createdByName,

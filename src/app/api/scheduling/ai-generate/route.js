@@ -4,6 +4,8 @@ import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
 import { buildUnplacedErrorMessage, summarizeUnplaced } from "@/lib/scheduling/unplacedSummary";
 import { checkRoomCapacity, preflightUnplacedItems } from "@/lib/scheduling/roomCapacityPreflight";
+import { addRoomFullClassesToWaitlist } from "@/lib/scheduling/waitlistStore";
+import { waitlistKey } from "@/lib/scheduling/waitlist";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ONLINE_ROOM_PATTERN = /online|virtual|remote|tbd|tba/i;
@@ -1199,6 +1201,8 @@ export async function POST(request) {
     });
     if (!preflight.ok) {
       console.log(`[AI SCHEDULING] Pre-flight room capacity check failed in ${Date.now() - routeStart}ms: ${preflight.message}`);
+      const preflightItems = preflightUnplacedItems(preflight);
+      const waitlisted = await addRoomFullClassesToWaitlist(supabase, { items: preflightItems, requestedClasses, facultyById, actor });
       return NextResponse.json(
         {
           error: preflight.message,
@@ -1207,7 +1211,8 @@ export async function POST(request) {
             shortages: preflight.shortages.map(({ classes, ...shortage }) => ({ ...shortage, classCount: classes.length })),
           },
           unavailable: [],
-          unplaced: preflightUnplacedItems(preflight),
+          unplaced: preflightItems,
+          waitlisted,
           recommendations: [],
         },
         { status: 422 }
@@ -1358,13 +1363,24 @@ export async function POST(request) {
       if (totalRouteTime > 25000) console.warn(`[AI SCHEDULING] Total route time exceeded 25 seconds: ${totalRouteTime}ms.`);
       console.log(`[AI SCHEDULING] Total route time: ${totalRouteTime}ms.`);
       const unplacedItems = recommendationsToReturn.flatMap((recommendation) => recommendation.unplaced);
+      const summarizedUnplaced = summarizeUnplaced(unplacedItems);
+      // Classes blocked only by full rooms wait for a free room instead of being forgotten.
+      // Only classes no recommendation could place; one that fits somewhere is not waiting on a room.
+      const placedSomewhere = new Set(recommendationsToReturn.flatMap((recommendation) => recommendation.generated.map((row) => waitlistKey(row))));
+      const waitlisted = await addRoomFullClassesToWaitlist(supabase, {
+        items: summarizedUnplaced.filter((item) => !placedSomewhere.has(waitlistKey(item))),
+        requestedClasses,
+        facultyById,
+        actor,
+      });
       return NextResponse.json(
         {
           error: buildUnplacedErrorMessage(unplacedItems),
           // Kept exactly as before (raw, may contain duplicates across recommendations).
           unavailable: unplacedItems,
           // New: one entry per subject + section + faculty, with a dominant cause and plain-language message.
-          unplaced: summarizeUnplaced(unplacedItems),
+          unplaced: summarizedUnplaced,
+          waitlisted,
           // New: read-only preview of what each recommendation could place. Nothing here is saved.
           recommendations: recommendationsToReturn,
         },

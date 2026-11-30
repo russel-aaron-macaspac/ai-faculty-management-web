@@ -11,6 +11,7 @@ import { toast } from '@/lib/toast';
 import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { parseNeedsAttentionItems, UNPLACED_CAUSE_LABELS, type NeedsAttentionItem, type UnplacedCause } from '@/lib/scheduling/unplacedSummary';
+import { parseWaitlistEntries, waitlistToSelections, type WaitlistEntry } from '@/lib/scheduling/waitlist';
 import {
   AI_SCHEDULE_STORAGE_VERSIONS,
   aiScheduleStorageKey,
@@ -296,6 +297,9 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   const [finalizationOpen, setFinalizationOpen] = useState(false);
   const [previewOnly, setPreviewOnly] = useState(false);
   const [lastGeneration, setLastGeneration] = useState<LastGeneration | null>(null);
+  const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
+  const [waitlistNotice, setWaitlistNotice] = useState('');
+  const [removingWaitlistId, setRemovingWaitlistId] = useState<string | null>(null);
   // The user whose saved state has been restored in this mount. State (not a ref) so the save
   // effect below never runs with the empty defaults in the same commit as the restore.
   const [restoredUserId, setRestoredUserId] = useState<string | null>(null);
@@ -333,6 +337,76 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     if (!createdBy || restoredUserId !== createdBy) return;
     writeStored('selections', createdBy, selectedFacultyIds.length > 0 ? toStoredSelections(selectedFacultyIds, activeFacultyId, subjectsByFaculty) : null);
   }, [restoredUserId, createdBy, selectedFacultyIds, activeFacultyId, subjectsByFaculty]);
+
+  // Room waiting list: classes that could not get a room because every suitable room was full.
+  const loadWaitlist = async () => {
+    try {
+      const response = await fetch('/api/scheduling/waitlist', { cache: 'no-store' });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || 'Could not load the waiting list.');
+      setWaitlist(parseWaitlistEntries(body.data));
+      setWaitlistNotice(body.setupRequired && typeof body.error === 'string' ? body.error : '');
+    } catch (error) {
+      setWaitlistNotice(error instanceof Error ? error.message : 'Could not load the waiting list.');
+    }
+  };
+
+  useEffect(() => {
+    if (createdBy) void loadWaitlist();
+  }, [createdBy]);
+
+  const removeFromWaitlist = async (entry: WaitlistEntry) => {
+    setRemovingWaitlistId(entry.id);
+    try {
+      const response = await fetch(`/api/scheduling/waitlist?id=${encodeURIComponent(entry.id)}`, { method: 'DELETE' });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || 'Could not remove the class from the waiting list.');
+      setWaitlist((current) => current.filter((item) => item.id !== entry.id));
+    } catch (error) {
+      toast({ title: 'Waiting list not updated', description: error instanceof Error ? error.message : 'Please try again.', type: 'error' });
+    } finally {
+      setRemovingWaitlistId(null);
+    }
+  };
+
+  // Adds the waiting classes to the current picks so the next "Generate" tries them again.
+  const loadWaitlistIntoGenerator = () => {
+    const { selections, skipped } = waitlistToSelections(waitlist, {
+      facultyIds: new Set(faculties.map((faculty) => String(faculty.id))),
+      subjectIds: new Set(subjects.map((subject) => String(subject.id))),
+      sections,
+    });
+    const facultyIds = Object.keys(selections);
+    if (facultyIds.length === 0) {
+      toast({ title: 'Nothing to load', description: 'None of the waiting classes match the faculty, subjects, and sections available to you.', type: 'warning' });
+      return;
+    }
+    setSelectedFacultyIds((current) => [...current, ...facultyIds.filter((id) => !current.includes(id))]);
+    setSubjectsByFaculty((current) => {
+      const next = { ...current };
+      for (const facultyId of facultyIds) {
+        const assignments = [...(next[facultyId] || [])];
+        for (const { subjectId, sectionIds } of selections[facultyId]) {
+          const index = assignments.findIndex((assignment) => String(assignment.id) === subjectId);
+          if (index >= 0) {
+            assignments[index] = { ...assignments[index], deliveryMode: 'on-campus', sectionIds: [...new Set([...assignments[index].sectionIds, ...sectionIds])] };
+          } else {
+            const subject = subjects.find((item) => String(item.id) === subjectId);
+            if (subject) assignments.push({ ...subject, deliveryMode: 'on-campus', sectionIds });
+          }
+        }
+        next[facultyId] = assignments;
+      }
+      return next;
+    });
+    setActiveFacultyId(facultyIds[0]);
+    setIsMinimized(false);
+    toast({
+      title: 'Waiting classes loaded',
+      description: `Press "Generate All-Room Schedule" to try them again.${skipped > 0 ? ` ${skipped} class${skipped === 1 ? ' was' : 'es were'} skipped because ${skipped === 1 ? 'it is' : 'they are'} not available to you.` : ''}`,
+      type: 'info',
+    });
+  };
 
   // Hides only the "Needs attention" list. The preview and the picks are left alone.
   const dismissLastGeneration = () => {
@@ -609,9 +683,11 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
           : best
           ? `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. The preview below shows what could be placed, but it cannot be saved yet. Review the classes that need attention, adjust, and generate again.`
           : `None of the classes could be placed. Review the classes that need attention below, adjust, and generate again.`);
+        const waitlisted = Number(data.waitlisted) || 0;
+        const waitlistNote = waitlisted > 0 ? ` ${waitlisted} class${waitlisted === 1 ? ' was' : 'es were'} added to the room waiting list.` : '';
         toast(preflightMessage
-          ? { title: 'Rooms are full', description: preflightMessage, type: 'warning' }
-          : { title: 'Some classes need attention', description: `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. See "Needs attention" for the reasons.`, type: 'warning' });
+          ? { title: 'Rooms are full', description: `${preflightMessage}${waitlistNote}`, type: 'warning' }
+          : { title: 'Some classes need attention', description: `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. See "Needs attention" for the reasons.${waitlistNote}`, type: 'warning' });
         return;
       }
       if (!response.ok) throw new Error(data.error || 'Could not generate schedule.');
@@ -648,6 +724,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       toast({ title: 'Schedule could not be prepared', description: userMessage, type: 'error' });
     } finally {
       setGenerating(false);
+      void loadWaitlist();
     }
   };
 
@@ -748,6 +825,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     if (savedCount > 0) {
       toast({ title: 'Schedule saved', description: `${savedCount} class${savedCount === 1 ? '' : 'es'} saved.`, type: 'success' });
       setRoomScheduleRefresh((current) => current + 1);
+      void loadWaitlist();
       await onSaved?.();
     } else toast({ title: 'Save failed', description: 'No classes were saved. Check the row errors below.', type: 'error' });
   };
@@ -837,6 +915,31 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
           {item.howToFix.length > 0 && <details className="mt-1 text-xs text-slate-600"><summary className="cursor-pointer select-none font-medium text-slate-700">How to fix</summary><ol className="mt-1 list-decimal space-y-0.5 pl-5">{item.howToFix.map((fix) => <li key={fix}>{fix}</li>)}</ol></details>}
         </li>)}
       </ul>
+    </div>}
+    {(waitlist.length > 0 || waitlistNotice) && <div className="space-y-3 rounded-lg border border-sky-200 bg-sky-50 p-4" aria-live="polite">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold text-sky-900">Room waiting list ({waitlist.length})</div>
+          <p className="text-xs text-sky-800">These classes could not get a room because every suitable room was full. They stay here, oldest first, until they are scheduled or removed.</p>
+        </div>
+        {waitlist.length > 0 && <Button type="button" size="sm" onClick={loadWaitlistIntoGenerator} disabled={generating || saving}>Load into generator</Button>}
+      </div>
+      {waitlistNotice && <p className="text-xs text-sky-900">{waitlistNotice}</p>}
+      {waitlist.length > 0 && <ol className="space-y-2">
+        {waitlist.map((entry, index) => <li key={entry.id} className="flex items-start gap-3 rounded-md border border-sky-200 bg-white px-3 py-2 text-sm text-slate-800">
+          <span className="mt-0.5 w-6 shrink-0 text-right text-xs font-semibold text-sky-700">#{index + 1}</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">{entry.code}{entry.name ? ` - ${entry.name}` : ''}</span>
+              <span className="text-xs text-slate-500">{entry.section}</span>
+              {entry.facultyName && <span className="text-xs text-slate-500">· {entry.facultyName}</span>}
+            </div>
+            {entry.reason && <p className="mt-1 text-xs text-slate-600">{entry.reason}</p>}
+            <p className="mt-1 text-[11px] text-slate-500">Waiting since {entry.createdAt ? new Date(entry.createdAt).toLocaleString() : 'unknown'} · tried {entry.attempts} time{entry.attempts === 1 ? '' : 's'}</p>
+          </div>
+          <Button type="button" size="icon-sm" variant="ghost" onClick={() => removeFromWaitlist(entry)} disabled={removingWaitlistId === entry.id} aria-label={`Remove ${entry.code} ${entry.section} from the waiting list`} title="Remove from waiting list">{removingWaitlistId === entry.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}</Button>
+        </li>)}
+      </ol>}
     </div>}
     {unplaced.length > 0 && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4"><div className="text-sm font-semibold text-amber-900">Classes needing attention</div><p className="text-xs text-amber-800">These classes were not added because the AI could not find a conflict-free placement.</p>{unplaced.map((item, index) => <div key={`unplaced-${item.facultyId || 'faculty'}-${item.code}-${item.section || 'section'}-${index}`} className="flex gap-2 text-sm text-amber-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>{item.code} - {item.name}:</strong> {item.reason}</span></div>)}</div>}
     {unplaced.length > 0 && <div className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-4"><div className="text-sm font-semibold text-blue-900">AI help</div>{aiSuggestionsAvailable && unplaced.some((item) => item.suggestion) && unplaced.filter((item) => item.suggestion).map((item, index) => <div key={`suggestion-${item.facultyId || 'faculty'}-${item.code}-${item.section || 'section'}-${index}`} className="flex gap-2 text-sm text-blue-900"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /><span><strong>{item.code} - {item.name}:</strong> {item.suggestion}</span></div>)}{aiSuggestedPlacements.length > 0 ? <><p className="text-sm text-blue-800">The AI found alternative rooms and times that you can review before saving.</p><Button type="button" onClick={applyAISuggestions}>Apply AI alternatives ({aiSuggestedPlacements.length})</Button></> : !aiSuggestionsAvailable && <p className="text-sm text-blue-800">AI help is unavailable right now. Please try generating again later.</p>}</div>}
