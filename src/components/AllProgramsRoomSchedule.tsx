@@ -11,7 +11,7 @@ const BOARD_END = 21 * 60;
 const BOARD_SLOTS = Array.from({ length: (BOARD_END - BOARD_START) / 30 }, (_, index) => BOARD_START + index * 30);
 const ALL_ROOMS = 'all';
 
-type Booking = {
+export type Booking = {
   roomId: string;
   roomName: string;
   day: string;
@@ -31,7 +31,7 @@ const toMinutes = (value: string) => {
 
 const formatClock = (minutes: number) => `${Math.floor(minutes / 60) % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${minutes >= 720 ? 'PM' : 'AM'}`;
 
-const programLabel = (booking: Booking) => (booking.mine ? 'Your program' : booking.programName || 'Another program');
+export const programLabel = (booking: Booking) => (booking.mine ? 'Your program' : booking.programName || 'Another program');
 
 const SLOT_HEIGHT = 40;
 
@@ -83,7 +83,7 @@ export function layoutDay(bookings: Booking[]): PlacedBooking[] {
   return placed;
 }
 
-function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Booking[]; colorOf: (booking: Booking) => ProgramColor }>) {
+export function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Booking[]; colorOf: (booking: Booking) => ProgramColor }>) {
   const bodyHeight = BOARD_SLOTS.length * SLOT_HEIGHT;
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white shadow-sm">
