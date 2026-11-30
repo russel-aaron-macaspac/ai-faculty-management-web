@@ -99,12 +99,9 @@ export default function ClearancePage() {
   const requestedDocumentId = searchParams.get('documentId');
 
   const isFacultyUser =
-    currentUser?.role === 'faculty';
+    currentUser?.role === 'faculty' || currentUser?.role === 'program_chair';
   const isApprovalOfficer_ = isApprovalOfficer(currentUser?.role);
-  const canReviewFaculty =
-    isApprovalOfficer_ ||
-    currentUser?.role === 'program_chair' ||
-    currentUser?.role === 'programchair';
+  const canReviewFaculty = isApprovalOfficer_;
 
   const officeIdMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -328,7 +325,7 @@ export default function ClearancePage() {
   };
 
   const facultyStepRecords = useMemo<FacultyStepRecord[]>(() => {
-    if (!currentUser || currentUser.role !== 'faculty') return [];
+    if (!currentUser || (currentUser.role !== 'faculty' && currentUser.role !== 'program_chair')) return [];
 
     const accountId = currentUser.id ? String(currentUser.id) : '';
     const accountName = normalize(currentUser.full_name || currentUser.name || '');
@@ -863,7 +860,7 @@ export default function ClearancePage() {
     academicYear,
     semester,
     name: currentUser?.full_name || currentUser?.name || 'Faculty User',
-    position: 'Faculty',
+    position: currentUser?.role === 'program_chair' ? 'Program Chair' : 'Faculty',
     department: facultyDepartment,
     date: new Date().toLocaleDateString(),
     status: currentUser?.statusOfAppointment,
