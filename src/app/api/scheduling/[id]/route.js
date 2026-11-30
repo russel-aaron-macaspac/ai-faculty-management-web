@@ -5,7 +5,7 @@ import { getInitialStatusForCreator } from "@/lib/scheduling/approvalWorkflow";
 import { hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
-import { redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
+import { loadProgramNamesForConflicts, redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
 import { notifyAllUsers } from "@/lib/notifications";
 
 function isMissingSectionColumnError(error) {
@@ -206,7 +206,11 @@ export async function PUT(request, { params }) {
         {
           error: "Schedule conflict detected",
           conflict_type: conflictResult.conflict_type,
-          conflicts: redactConflictsForActor(actor, conflictResult.conflicts),
+          conflicts: redactConflictsForActor(
+            actor,
+            conflictResult.conflicts,
+            await loadProgramNamesForConflicts(supabase, actor, conflictResult.conflicts),
+          ),
           suggestions,
         },
         { status: 409 }

@@ -100,10 +100,12 @@ function scheduleSections(schedule) {
 }
 
 // Bookings flagged `foreign` belong to another program; their sections are
-// already nulled and they are only ever described as "another program".
+// already nulled and they are only described by that program's name (or
+// "another program" when the name is unknown).
 function describeBusyRoom(entry) {
   const ownSections = [...new Set(entry.bookings.filter((booking) => !booking.foreign).flatMap((booking) => booking.sections))];
-  const occupants = entry.bookings.some((booking) => booking.foreign) ? [...ownSections, "another program"] : ownSections;
+  const foreignPrograms = [...new Set(entry.bookings.filter((booking) => booking.foreign).map((booking) => booking.programName || "another program"))];
+  const occupants = [...ownSections, ...foreignPrograms];
   return `${entry.room.name} by ${occupants.join(", ") || "another class"}`;
 }
 
@@ -231,7 +233,7 @@ function generateDeterministic({ requestedClasses, rooms, windowsByFaculty, exis
     facultyId,
     bookings.map((booking) => ({ ...booking })),
   ]));
-  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign) }));
+  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign), programName: schedule.programName || null }));
   const sectionBookings = existingSchedules.map((schedule) => ({ day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
   const dayLoad = new Map();
   for (const schedule of existingSchedules) {
@@ -297,7 +299,7 @@ function cloneFacultyBookings(facultyBookingsInit) {
 
 function createBookingState(existingSchedules, facultyBookingsInit) {
   const facultyBookings = cloneFacultyBookings(facultyBookingsInit);
-  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign) }));
+  const roomBookings = existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule), foreign: Boolean(schedule.foreign), programName: schedule.programName || null }));
   const sectionBookings = existingSchedules.map((schedule) => ({ day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time), sections: scheduleSections(schedule) }));
   const dayLoad = new Map();
   for (const schedule of existingSchedules) {
@@ -1152,9 +1154,20 @@ export async function POST(request) {
         .in("day", availableDays)
         .neq("status", "rejected");
       if (error) throw error;
+      const isForeign = (schedule) => actor.role === "program_chair" && String(schedule.faculty?.department_id) !== String(actor.departmentId);
+      const programNames = new Map();
+      if ((data || []).some(isForeign)) {
+        // Names only label busy rooms; on failure they fall back to "another program".
+        const { data: departments, error: departmentsError } = await supabase.from("departments").select("department_id, name");
+        if (departmentsError) console.error("[AI GENERATE DEPARTMENTS ERROR]", departmentsError);
+        for (const department of departmentsError ? [] : departments || []) {
+          const name = String(department?.name ?? "").trim();
+          if (department?.department_id != null && name) programNames.set(String(department.department_id), name);
+        }
+      }
       existingSchedules = (data || []).map((schedule) => (
-        actor.role === "program_chair" && String(schedule.faculty?.department_id) !== String(actor.departmentId)
-          ? { ...schedule, section: null, foreign: true }
+        isForeign(schedule)
+          ? { ...schedule, section: null, foreign: true, programName: programNames.get(String(schedule.faculty?.department_id)) || null }
           : schedule
       ));
     }

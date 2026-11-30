@@ -34,6 +34,11 @@ function startsInSlot(booking: OccupancyBooking, slot: number): boolean {
   return start === slot || (slot === GRID_START && start < GRID_START) || (start > slot && start < slot + 30);
 }
 
+function bookingLabel(booking: OccupancyBooking): string {
+  if (booking.mine) return booking.programName ? `Your program (${booking.programName})` : 'Your program';
+  return booking.programName ?? 'Another program';
+}
+
 function RoomWeekGrid({ room, bookings }: Readonly<{ room: OccupancyRoom; bookings: OccupancyBooking[] }>) {
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
@@ -59,17 +64,16 @@ function RoomWeekGrid({ room, bookings }: Readonly<{ room: OccupancyRoom; bookin
                 {GRID_DAYS.map((day) => {
                   const covering = bookings.filter((booking) => booking.day === day && toMinutes(booking.startTime) < slot + 30 && toMinutes(booking.endTime) > slot);
                   if (covering.length === 0) return <td key={day} className="border border-slate-200 bg-white" aria-label="Free" />;
-                  const hasMine = covering.some((booking) => booking.mine);
                   const hasOther = covering.some((booking) => !booking.mine);
                   const labelled = covering.filter((booking) => startsInSlot(booking, slot));
                   const tone = hasOther
                     ? 'bg-slate-300 text-slate-800 border-slate-400'
                     : 'bg-sky-100 text-sky-900 border-sky-300';
                   return (
-                    <td key={day} className={`border px-1 align-top ${tone}`} title={[hasMine ? 'Your program' : null, hasOther ? 'Booked by another program' : null].filter(Boolean).join(' / ')}>
+                    <td key={day} className={`border px-1 align-top ${tone}`} title={[...new Set(covering.map(bookingLabel))].join(' / ')}>
                       {labelled.map((booking, index) => (
                         <div key={`${booking.startTime}-${index}`} className="leading-tight">
-                          <span className="font-semibold">{booking.mine ? 'Your program' : 'Booked by another program'}</span>
+                          <span className="font-semibold">{bookingLabel(booking)}</span>
                           <span className="block text-[10px]">{booking.startTime}-{booking.endTime}</span>
                         </div>
                       ))}
@@ -163,7 +167,7 @@ export function RoomAvailabilityPanel() {
             </Button>
             <div className="flex flex-wrap gap-3 text-xs text-slate-600" aria-label="Room availability legend">
               <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-sky-300 bg-sky-100" /> Your program</span>
-              <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-slate-400 bg-slate-300" /> Booked by another program</span>
+              <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-slate-400 bg-slate-300" /> Other programs</span>
               <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-slate-200 bg-white" /> Free</span>
             </div>
           </div>

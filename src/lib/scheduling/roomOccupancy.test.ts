@@ -5,11 +5,12 @@ import {
   filterOccupancyBookings,
   parseOccupancyFilters,
   toOccupancyRooms,
+  toProgramNames,
   toRoomOccupancy,
   type RawOccupancyRow,
 } from "./roomOccupancy.ts";
 
-const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "mine", "roomId", "roomName", "startTime"];
+const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "mine", "programName", "roomId", "roomName", "startTime"];
 const FORBIDDEN_KEYS = ["subject", "subjectId", "subject_id", "section", "faculty", "faculty_id", "facultyName", "department", "department_id", "departmentId", "remarks", "created_by", "createdBy", "status", "id"];
 
 const CHAIR_A = { role: "program_chair", departmentId: 1 };
@@ -43,7 +44,7 @@ test("only allow-listed fields come out of the occupancy mapper", () => {
   assert.deepEqual(Object.keys(booking).sort(), BOOKING_KEYS);
   assert.deepEqual(booking, {
     roomId: "12", roomName: "CL-301", equipmentType: "computer", capacity: 40,
-    day: "Monday", startTime: "08:00", endTime: "09:30", mine: true,
+    day: "Monday", startTime: "08:00", endTime: "09:30", mine: true, programName: null,
   });
 });
 
@@ -149,4 +150,25 @@ test("query filters validate input and filter by room and day", () => {
   const empty = parseOccupancyFilters(params({}));
   assert.ok(empty.ok);
   assert.equal(filterOccupancyBookings(bookings, empty.filters).length, 3);
+});
+
+test("bookings carry the owning program's name for every department", () => {
+  const names = toProgramNames([
+    { department_id: 1, name: " BS Information Technology " },
+    { department_id: 2, name: "BS Computer Science" },
+    { department_id: 3, name: "" },
+    { department_id: null, name: "Orphan" },
+  ]);
+  const bookings = toRoomOccupancy([
+    row({ faculty: { department_id: 1 } }),
+    row({ start_time: "10:00", faculty: { department_id: 2 } }),
+    row({ start_time: "12:00", faculty: { department_id: 3 } }),
+    row({ start_time: "14:00", faculty: null }),
+  ], CHAIR_A, names);
+  assert.deepEqual(bookings.map((booking) => [booking.mine, booking.programName]), [
+    [true, "BS Information Technology"],
+    [false, "BS Computer Science"],
+    [false, null],
+    [false, null],
+  ]);
 });

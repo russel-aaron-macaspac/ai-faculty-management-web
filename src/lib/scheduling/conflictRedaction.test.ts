@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { describeRoomConflict, redactConflictsForActor, type ScheduleConflict } from "./conflictRedaction.ts";
+import { describeRoomConflict, loadProgramNamesForConflicts, redactConflictsForActor, type ScheduleConflict } from "./conflictRedaction.ts";
 
 const CHAIR_A = { role: "program_chair", departmentId: 1 };
 const CHAIR_B = { role: "program_chair", departmentId: 2 };
@@ -99,4 +99,41 @@ test("admins receive conflicts unchanged", () => {
 test("empty or missing conflict lists are handled", () => {
   assert.deepEqual(redactConflictsForActor(CHAIR_A, undefined), []);
   assert.deepEqual(redactConflictsForActor(CHAIR_A, [{ conflict_type: "room" }]), [{ conflict_type: "room", details: [] }]);
+});
+
+const PROGRAMS = new Map([["1", "BS Information Technology"], ["2", "BS Computer Science"]]);
+
+test("foreign room conflict names the owning program when it is known", () => {
+  const [detail] = redactConflictsForActor(CHAIR_B, conflicts(roomDetail()), PROGRAMS)[1].details ?? [];
+  assert.deepEqual(detail, { foreign: true, day: "Monday", start_time: "10:00", end_time: "11:30", room: { name: "CL-301" }, program: { name: "BS Information Technology" } });
+  assert.equal(
+    describeRoomConflict(detail, { roomName: "fallback", day: "Friday" }, plainTime),
+    "Room CL-301 is booked by BS Information Technology on Monday 10:00-11:30",
+  );
+  for (const value of ["IT 101", "BSIT 1A", "Juan", "Cruz"]) assert.equal(JSON.stringify(detail).includes(value), false, `leaked ${value}`);
+});
+
+test("foreign room conflict with an unknown department falls back to 'another program'", () => {
+  const [detail] = redactConflictsForActor(CHAIR_A, conflicts(roomDetail({ faculty: { department_id: 9 } })), PROGRAMS)[1].details ?? [];
+  assert.equal("program" in detail, false);
+  assert.match(describeRoomConflict(detail, { roomName: "x", day: "Monday" }, plainTime), /booked by another program/);
+});
+
+test("program names are loaded only for a chair with a room conflict, and failures fall back to empty", async () => {
+  let calls = 0;
+  const client = (result: { data: unknown; error: unknown }) => ({
+    from: () => ({ select: () => { calls += 1; return Promise.resolve(result) as never; } }),
+  });
+  const ok = client({ data: [{ department_id: 2, name: " BS Computer Science " }, { department_id: 3, name: "" }], error: null });
+  assert.deepEqual([...await loadProgramNamesForConflicts(ok, CHAIR_A, conflicts(roomDetail()))], [["2", "BS Computer Science"]]);
+  assert.equal((await loadProgramNamesForConflicts(ok, ADMIN, conflicts(roomDetail()))).size, 0);
+  assert.equal((await loadProgramNamesForConflicts(ok, CHAIR_A, [{ conflict_type: "faculty" }])).size, 0);
+  assert.equal(calls, 1);
+  const original = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await loadProgramNamesForConflicts(client({ data: null, error: new Error("boom") }), CHAIR_A, conflicts(roomDetail()))).size, 0);
+  } finally {
+    console.error = original;
+  }
 });

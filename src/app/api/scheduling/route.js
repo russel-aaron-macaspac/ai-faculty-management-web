@@ -6,7 +6,7 @@ import { getInitialStatusForCreator } from "@/lib/scheduling/approvalWorkflow";
 import { hasDepartmentAccess } from "@/lib/scheduling/departmentAccess";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canUseSectionForSchedule, canUseSubjectForSchedule, presentScheduleSubject } from "@/lib/scheduling/departmentPolicy";
-import { redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
+import { loadProgramNamesForConflicts, redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
 import { recordAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { resolveUserDisplayName } from "@/lib/userDisplay";
@@ -526,7 +526,11 @@ export async function POST(request) {
         {
           error: "Schedule conflict detected",
           conflict_type: conflictResult.conflict_type,
-          conflicts: redactConflictsForActor(actor, conflictResult.conflicts),
+          conflicts: redactConflictsForActor(
+            actor,
+            conflictResult.conflicts,
+            await loadProgramNamesForConflicts(supabase, actor, conflictResult.conflicts),
+          ),
           suggestions,
         },
         { status: 409 }

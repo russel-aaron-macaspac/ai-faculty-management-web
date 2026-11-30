@@ -1,8 +1,8 @@
 /**
  * Room occupancy: a narrow, read-only view of which physical rooms are booked
  * and when. Every output object is built field by field from an explicit
- * allow-list so subject, section, faculty, department, remarks, or any other
- * schedule column can never leak to the caller.
+ * allow-list so subject, section, faculty, remarks, or any other schedule
+ * column can never leak to the caller. Only the owning program's name is shown.
  */
 
 export const OCCUPANCY_ROLES = ["program_chair", "dean", "admin"] as const;
@@ -28,6 +28,8 @@ export interface OccupancyBooking extends OccupancyRoom {
   startTime: string;
   endTime: string;
   mine: boolean;
+  /** Name of the program (department) that owns the booking, when known. */
+  programName: string | null;
 }
 
 export interface RawRoom {
@@ -106,7 +108,26 @@ export function toOccupancyRooms(rooms: RawRoom[] | null | undefined): Occupancy
     .sort((left, right) => left.roomName.localeCompare(right.roomName));
 }
 
-export function toRoomOccupancy(rows: RawOccupancyRow[] | null | undefined, actor: OccupancyActor): OccupancyBooking[] {
+export interface RawDepartment {
+  department_id?: number | string | null;
+  name?: string | null;
+}
+
+/** Maps department id -> trimmed name, skipping rows without an id or name. */
+export function toProgramNames(departments: RawDepartment[] | null | undefined): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const department of departments || []) {
+    const name = String(department?.name ?? "").trim();
+    if (department?.department_id != null && name) names.set(String(department.department_id), name);
+  }
+  return names;
+}
+
+export function toRoomOccupancy(
+  rows: RawOccupancyRow[] | null | undefined,
+  actor: OccupancyActor,
+  programNames: Map<string, string> = new Map(),
+): OccupancyBooking[] {
   const bookings: OccupancyBooking[] = [];
   for (const row of rows || []) {
     if (!row || row.status === "rejected") continue;
@@ -125,6 +146,9 @@ export function toRoomOccupancy(rows: RawOccupancyRow[] | null | undefined, acto
       startTime,
       endTime,
       mine: isOwnDepartment(actor, row.faculty?.department_id),
+      programName: row.faculty?.department_id != null
+        ? programNames.get(String(row.faculty.department_id)) ?? null
+        : null,
     });
   }
   return bookings.sort((left, right) =>

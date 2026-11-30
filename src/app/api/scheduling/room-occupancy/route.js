@@ -7,11 +7,12 @@ import {
   filterOccupancyRooms,
   parseOccupancyFilters,
   toOccupancyRooms,
+  toProgramNames,
   toRoomOccupancy,
 } from "@/lib/scheduling/roomOccupancy";
 
 // Only the columns needed to place a booking on a room grid and to compute the
-// "mine" flag. No subject, section, remarks, created_by, or faculty identity.
+// "mine" flag / program name. No subject, section, remarks, created_by, or faculty identity.
 const OCCUPANCY_SELECT = `
   room_id,
   day,
@@ -40,9 +41,10 @@ export async function GET(request) {
     if (filters.roomId) scheduleQuery = scheduleQuery.eq("room_id", filters.roomId);
     if (filters.day) scheduleQuery = scheduleQuery.eq("day", filters.day);
 
-    const [schedulesResponse, roomsResponse] = await Promise.all([
+    const [schedulesResponse, roomsResponse, departmentsResponse] = await Promise.all([
       scheduleQuery,
       supabase.from("rooms").select("id, name, capacity, equipment_type"),
+      supabase.from("departments").select("department_id, name"),
     ]);
 
     if (schedulesResponse.error || roomsResponse.error) {
@@ -51,7 +53,10 @@ export async function GET(request) {
     }
 
     const rooms = filterOccupancyRooms(toOccupancyRooms(roomsResponse.data), filters);
-    const bookings = filterOccupancyBookings(toRoomOccupancy(schedulesResponse.data, authorization.actor), filters);
+    // Program names are a nicety; fall back to generic labels if they fail to load.
+    if (departmentsResponse.error) console.error("[ROOM OCCUPANCY DEPARTMENTS ERROR]", departmentsResponse.error);
+    const programNames = toProgramNames(departmentsResponse.error ? [] : departmentsResponse.data);
+    const bookings = filterOccupancyBookings(toRoomOccupancy(schedulesResponse.data, authorization.actor, programNames), filters);
 
     return NextResponse.json({ data: { rooms, bookings } });
   } catch (err) {
