@@ -202,7 +202,11 @@ export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: 
         </div>
         <div className="w-56">
           <Select value={roomFilter} onValueChange={(value) => setRoomFilter(value || ALL_ROOMS)}>
-            <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="All rooms" /></SelectTrigger>
+            <SelectTrigger className="h-8 text-xs">
+              <SelectValue>
+                {(value: string | null) => value === ALL_ROOMS ? 'All rooms' : rooms.find((room) => room.roomId === value)?.roomName ?? 'All rooms'}
+              </SelectValue>
+            </SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL_ROOMS}>All rooms ({rooms.length})</SelectItem>
               {rooms.map((room) => <SelectItem key={room.roomId} value={room.roomId}>{room.roomName}</SelectItem>)}
