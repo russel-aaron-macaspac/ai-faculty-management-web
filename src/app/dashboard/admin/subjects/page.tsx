@@ -147,15 +147,14 @@ function SubjectManagementContent() {
               <Input id="subjectHours" type="number" min="0.5" step="0.5" placeholder="e.g. 3" {...form.register('hours', { valueAsNumber: true })} aria-invalid={!!form.formState.errors.hours} />
               {form.formState.errors.hours && <p className="text-sm text-red-600">{form.formState.errors.hours.message}</p>}
             </div>
-          </div>
-
-          <div className="max-w-sm space-y-2">
-            <Label htmlFor="requiredEquipmentType">Required Equipment</Label>
-            <select id="requiredEquipmentType" className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 shadow-sm outline-none transition focus:border-[#D4A017] focus:ring-4 focus:ring-[#D4A017]/10" {...form.register('requiredEquipmentType')}>
-              <option value="none">None</option>
-              <option value="computer">Computer</option>
-              <option value="networking_tools">Networking tools</option>
-            </select>
+            <div className="space-y-2">
+              <Label htmlFor="requiredEquipmentType">Required Equipment</Label>
+              <select id="requiredEquipmentType" className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 shadow-sm outline-none transition focus:border-[#D4A017] focus:ring-4 focus:ring-[#D4A017]/10" {...form.register('requiredEquipmentType')}>
+                <option value="none">None</option>
+                <option value="computer">Computer</option>
+                <option value="networking_tools">Networking tools</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex justify-end border-t border-slate-200 pt-5">
