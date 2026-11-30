@@ -603,10 +603,15 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
         setUnplaced([]);
         setAiSuggestedPlacements([]);
         setUnavailable([]);
-        setGenerationMessage(best
+        const preflightMessage = typeof data.preflight?.message === 'string' ? data.preflight.message : '';
+        setGenerationMessage(preflightMessage
+          ? `${preflightMessage} Review the classes that need attention, adjust, and generate again.`
+          : best
           ? `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. The preview below shows what could be placed, but it cannot be saved yet. Review the classes that need attention, adjust, and generate again.`
           : `None of the classes could be placed. Review the classes that need attention below, adjust, and generate again.`);
-        toast({ title: 'Some classes need attention', description: `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. See "Needs attention" for the reasons.`, type: 'warning' });
+        toast(preflightMessage
+          ? { title: 'Rooms are full', description: preflightMessage, type: 'warning' }
+          : { title: 'Some classes need attention', description: `${failedItems.length} class${failedItems.length === 1 ? '' : 'es'} could not be placed. See "Needs attention" for the reasons.`, type: 'warning' });
         return;
       }
       if (!response.ok) throw new Error(data.error || 'Could not generate schedule.');

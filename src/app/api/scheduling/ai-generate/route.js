@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
 import { buildUnplacedErrorMessage, summarizeUnplaced } from "@/lib/scheduling/unplacedSummary";
+import { checkRoomCapacity, preflightUnplacedItems } from "@/lib/scheduling/roomCapacityPreflight";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const ONLINE_ROOM_PATTERN = /online|virtual|remote|tbd|tba/i;
@@ -1175,6 +1176,36 @@ export async function POST(request) {
     const aiAssignments = deduplicatedAssignments.filter((assignment) => assignment.subjects.length > 0);
     console.log(`[AI SCHEDULING] DB fetch completed in ${Date.now() - dbStart}ms.`);
     const requestedClasses = buildRequestedClasses({ assignments: aiAssignments, facultyById, durationMinutes });
+
+    // Pre-flight: stop early when the rooms cannot hold the requested classes at all,
+    // instead of running generation (and the AI call) only to fail class by class.
+    const preflight = checkRoomCapacity({
+      classes: requestedClasses.map((requested) => ({
+        ...requested,
+        eligibleRoomIds: getEligibleRooms(requested, rooms, requestedClassSize).map((room) => String(room.id)),
+        requirementLabel: requested.requiredEquipmentType ? `${String(requested.requiredEquipmentType).replace(/_/g, " ")} rooms` : "available rooms",
+      })),
+      rooms: rooms.map((room) => ({ id: String(room.id), name: room.name })),
+      windowsByFaculty,
+      roomBookings: existingSchedules.map((schedule) => ({ roomId: String(schedule.room_id), day: schedule.day, start: toMinutes(schedule.start_time), end: toMinutes(schedule.end_time) })),
+    });
+    if (!preflight.ok) {
+      console.log(`[AI SCHEDULING] Pre-flight room capacity check failed in ${Date.now() - routeStart}ms: ${preflight.message}`);
+      return NextResponse.json(
+        {
+          error: preflight.message,
+          preflight: {
+            message: preflight.message,
+            shortages: preflight.shortages.map(({ classes, ...shortage }) => ({ ...shortage, classCount: classes.length })),
+          },
+          unavailable: [],
+          unplaced: preflightUnplacedItems(preflight),
+          recommendations: [],
+        },
+        { status: 422 }
+      );
+    }
+
     const aiRecommendationCount = Math.min(3, Math.max(1, Number(process.env.AI_RECOMMENDATION_COUNT) || 1));
     const generationStart = Date.now();
     const strategies = ["earliest", "balanced", "latest"];

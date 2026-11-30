@@ -8,7 +8,7 @@
     "start": "NODE_ENV=production node server.js",
     "lint": "eslint",
     "test:clearance": "node --experimental-strip-types --test src/lib/clearanceReview.test.ts",
-    "test:scheduling": "node --experimental-strip-types --test src/lib/scheduling/unplacedSummary.test.ts src/lib/scheduling/generatorPersistence.test.ts",
+    "test:scheduling": "node --experimental-strip-types --test src/lib/scheduling/unplacedSummary.test.ts src/lib/scheduling/generatorPersistence.test.ts src/lib/scheduling/roomCapacityPreflight.test.ts",
     "next:dev": "next dev",
     "next:start": "next start"
   },
