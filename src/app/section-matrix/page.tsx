@@ -12,6 +12,7 @@ import { Schedule } from '@/types/schedule';
 import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { getScheduleStatusClasses, getScheduleStatusLabel } from '@/lib/scheduleStatus';
 import { exportScheduleMatrix } from '@/lib/scheduleExport';
+import { getProgramForDepartment } from '@/lib/programCodes';
 
 const DAY_ABBREVIATIONS: Record<string, string> = {
   Monday: 'M',
@@ -28,7 +29,7 @@ const ROOM_BOARD_START = 7 * 60;
 const ROOM_BOARD_END = 21 * 60;
 const ROOM_BOARD_SLOTS = Array.from({ length: (ROOM_BOARD_END - ROOM_BOARD_START) / 30 }, (_, index) => ROOM_BOARD_START + index * 30);
 
-type LocalUser = { id: string; role: string };
+type LocalUser = { id: string; role: string; department?: string | null };
 
 type MatrixRow = {
   subjectId: string;
@@ -106,7 +107,7 @@ function SectionMatrixContent() {
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [selectedSection, setSelectedSection] = useState('');
   const [schoolYear, setSchoolYear] = useState('2025-2026');
-  const [course, setCourse] = useState('BSIT');
+  const [course, setCourse] = useState('');
   const [yearLevel, setYearLevel] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -141,12 +142,22 @@ function SectionMatrixContent() {
     }
   }, [sections, selectedSection]);
 
+  const program = getProgramForDepartment(user?.department);
+
   useEffect(() => {
-    const sectionMatch = /(?:BSIT)?([1-4])[A-Z]$/i.exec(selectedSection);
-    const sectionYear = sectionMatch?.[1];
+    // Year level: prefer a trailing "<year><block>" like "1A" / "2-B"; otherwise the first digit 1-4.
+    const trailing = /([1-4])\s*-?\s*[A-Z]?\s*$/i.exec(selectedSection);
+    const yearIndex = trailing ? trailing.index : selectedSection.search(/[1-4]/);
+    const sectionYear = trailing?.[1] ?? (yearIndex >= 0 ? selectedSection[yearIndex] : undefined);
     const yearSuffixes: Record<string, string> = { '1': 'st', '2': 'nd', '3': 'rd', '4': 'th' };
-    if (sectionYear) setYearLevel(`${sectionYear}${yearSuffixes[sectionYear]} Year`);
-  }, [selectedSection]);
+    setYearLevel(sectionYear ? `${sectionYear}${yearSuffixes[sectionYear]} Year` : '');
+
+    // Course: the signed-in user's program; fall back to the section's name prefix (e.g. registrar).
+    const sectionPrefix = (yearIndex >= 0 ? selectedSection.slice(0, yearIndex) : selectedSection)
+      .replace(/^[\s\-_.]+|[\s\-_.]+$/g, '')
+      .toUpperCase();
+    setCourse(program?.code ?? sectionPrefix);
+  }, [selectedSection, program]);
 
   const sectionSchedules = useMemo(
     () => schedules.filter((schedule) => schedule.section?.trim() === selectedSection),
@@ -203,7 +214,7 @@ function SectionMatrixContent() {
             Compiled subjects and class meetings from saved schedules.
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(sectionSchedules, { filename: `section-${selectedSection || 'schedule'}-matrix.xls`, section: selectedSection || 'All Sections' })} disabled={matrixRows.length === 0}>
+        <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(sectionSchedules, { filename: `section-${selectedSection || 'schedule'}-matrix.xls`, section: selectedSection || 'All Sections', ...(program ? { title: program.title } : {}) })} disabled={matrixRows.length === 0}>
           Export Matrix
         </Button>
       </div>
@@ -251,7 +262,7 @@ function SectionMatrixContent() {
             <h1 className="text-xl font-semibold text-slate-900">Section Matrix</h1>
             <div className="mt-2 grid grid-cols-5 gap-3 text-sm text-slate-700">
               <span><strong>School Year:</strong> {schoolYear}</span>
-              <span><strong>Course:</strong> {course}</span>
+              <span><strong>Course:</strong> {course || '-'}</span>
               <span><strong>Year Level:</strong> {yearLevel || '-'}</span>
               <span><strong>Semester:</strong> {SEMESTER}</span>
               <span><strong>Section:</strong> {selectedSection || '-'}</span>
