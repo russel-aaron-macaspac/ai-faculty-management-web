@@ -111,7 +111,7 @@ export function RoomAvailabilityPanel() {
               </Button>
             </div>
           </div>
-          <p className="text-xs text-slate-500">Other programs&apos; classes show the program, subject, and section; faculty names stay private. Overlapping classes sit side by side; gray striped time is occupied, white is free.</p>
+          <p className="text-xs text-slate-500">Each class shows its program, subject, section, and assigned faculty. Overlapping classes sit side by side; gray striped time is occupied, white is free.</p>
 
           {loading && !loaded ? (
             <div className="py-8 text-center text-slate-500"><Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin" /> Loading room availability...</div>

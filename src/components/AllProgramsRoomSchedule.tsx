@@ -22,6 +22,7 @@ export type Booking = {
   subjectCode: string | null;
   subjectName: string | null;
   section: string | null;
+  facultyName: string | null;
 };
 
 const toMinutes = (value: string) => {
@@ -112,12 +113,13 @@ export function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Bookin
                     key={`${booking.startTime}-${booking.endTime}-${index}`}
                     style={{ top: top + 2, height: height - 4, left: `calc(${(lane / lanes) * 100}% + 3px)`, width: `calc(${100 / lanes}% - 6px)`, backgroundColor: color.background, borderColor: color.border, color: color.text }}
                     className={`absolute flex flex-col gap-0.5 overflow-hidden rounded-lg border p-2 text-left shadow-sm ${booking.mine ? '' : 'border-dashed'}`}
-                    title={`${programLabel(booking)} · ${[booking.subjectCode, booking.subjectName, booking.section].filter(Boolean).join(' · ')} · ${formatClock(toMinutes(booking.startTime))} - ${formatClock(toMinutes(booking.endTime))}`}
+                    title={`${programLabel(booking)} · ${[booking.subjectCode, booking.subjectName, booking.section, booking.facultyName].filter(Boolean).join(' · ')} · ${formatClock(toMinutes(booking.startTime))} - ${formatClock(toMinutes(booking.endTime))}`}
                   >
                     <div className="truncate text-[10px] font-semibold uppercase tracking-wide">{programLabel(booking)}</div>
                     <div className="break-words font-semibold leading-tight">{booking.subjectCode || 'Class'}</div>
                     {booking.subjectName && <div className="break-words leading-tight">{booking.subjectName}</div>}
                     {booking.section && <div className="break-words font-medium">{booking.section}</div>}
+                    <div className="break-words font-medium italic">{booking.facultyName || 'No faculty assigned'}</div>
                     <div className="text-[11px] opacity-80">
                       {clippedStart ? '↑ ' : ''}{formatClock(toMinutes(booking.startTime))} - {formatClock(toMinutes(booking.endTime))}{clippedEnd ? ' ↓' : ''}
                     </div>
@@ -132,7 +134,7 @@ export function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Bookin
   );
 }
 
-/** Every program's classes, grouped by room. Reads the shared room-occupancy feed (no faculty details). */
+/** Every program's classes, grouped by room. Reads the shared room-occupancy feed. */
 export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: unknown }>) {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
@@ -214,7 +216,7 @@ export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: 
           </Select>
         </div>
       </div>
-      <p className="text-xs text-slate-500">Read-only. Other programs&apos; classes show the program, subject, and section; faculty names stay private. Overlapping classes sit side by side; gray striped time is occupied, white is free.</p>
+      <p className="text-xs text-slate-500">Read-only. Each class shows its program, subject, section, and assigned faculty. Overlapping classes sit side by side; gray striped time is occupied, white is free.</p>
 
       {visibleRooms.map((room) => {
         const isCollapsed = collapsed.has(room.roomId);

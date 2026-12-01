@@ -12,7 +12,8 @@ import {
 } from "@/lib/scheduling/roomOccupancy";
 
 // Only the columns needed to place a booking on a room grid, compute the "mine"
-// flag / program name, and label the class. No remarks, created_by, or faculty identity.
+// flag / program name, and label the class (incl. the assigned faculty's name).
+// No remarks, created_by, or faculty email/ids.
 const OCCUPANCY_SELECT = `
   room_id,
   day,
@@ -22,7 +23,7 @@ const OCCUPANCY_SELECT = `
   section,
   subject:subjects!schedules_subject_id_fkey (code, name),
   room:rooms!schedules_room_id_fkey (id, name, capacity, equipment_type),
-  faculty:users!schedules_faculty_id_fkey (department_id)
+  faculty:users!schedules_faculty_id_fkey (first_name, middle_name, last_name, department_id)
 `;
 
 /* GET /api/scheduling/room-occupancy?roomId=&day= (read-only) */

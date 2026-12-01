@@ -10,8 +10,8 @@ import {
   type RawOccupancyRow,
 } from "./roomOccupancy.ts";
 
-const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "mine", "programName", "roomId", "roomName", "section", "startTime", "subjectCode", "subjectName"];
-const FORBIDDEN_KEYS = ["subject", "subjectId", "subject_id", "faculty", "faculty_id", "facultyName", "department", "department_id", "departmentId", "remarks", "created_by", "createdBy", "status", "id"];
+const BOOKING_KEYS = ["capacity", "day", "endTime", "equipmentType", "facultyName", "mine", "programName", "roomId", "roomName", "section", "startTime", "subjectCode", "subjectName"];
+const FORBIDDEN_KEYS = ["subject", "subjectId", "subject_id", "faculty", "faculty_id", "department", "department_id", "departmentId", "remarks", "created_by", "createdBy", "status", "id"];
 
 const CHAIR_A = { role: "program_chair", departmentId: 1 };
 const CHAIR_B = { role: "program_chair", departmentId: 2 };
@@ -45,7 +45,7 @@ test("only allow-listed fields come out of the occupancy mapper", () => {
   assert.deepEqual(booking, {
     roomId: "12", roomName: "CL-301", equipmentType: "computer", capacity: 40,
     day: "Monday", startTime: "08:00", endTime: "09:30", mine: true, programName: null,
-    subjectCode: "IT 101", subjectName: "Intro to Computing", section: "BSIT 1A",
+    subjectCode: "IT 101", subjectName: "Intro to Computing", section: "BSIT 1A", facultyName: "Juan Cruz",
   });
 });
 
@@ -54,7 +54,7 @@ test("room list mapper emits only allow-listed fields", () => {
   assert.deepEqual(Object.keys(rooms[0]).sort(), ["capacity", "equipmentType", "roomId", "roomName"]);
 });
 
-test("a chair from another department sees the subject and section but no faculty, remarks, or ids", () => {
+test("a chair from another department sees the subject, section, and faculty name but no email, remarks, or ids", () => {
   const bookings = toRoomOccupancy([row(), row({ start_time: "10:00", end_time: "11:00" })], CHAIR_B);
   assert.equal(bookings.length, 2);
   const serialized = JSON.stringify(bookings);
@@ -66,9 +66,19 @@ test("a chair from another department sees the subject and section but no facult
     ["IT 101", "Intro to Computing", "BSIT 1A"],
     ["IT 101", "Intro to Computing", "BSIT 1A"],
   ]);
-  for (const value of ["Juan", "Cruz", "juan@example.edu", "secret remark"]) {
+  assert.deepEqual(bookings.map((booking) => booking.facultyName), ["Juan Cruz", "Juan Cruz"]);
+  for (const value of ["juan@example.edu", "secret remark"]) {
     assert.equal(serialized.includes(value), false, `leaked value ${value}`);
   }
+});
+
+test("faculty name includes a middle initial and is null when unknown", () => {
+  const bookings = toRoomOccupancy([
+    row({ faculty: { first_name: " Maria ", middle_name: "santos", last_name: "Reyes", department_id: 1 } }),
+    row({ start_time: "10:00", faculty: { first_name: "", last_name: null, department_id: 1 } }),
+    row({ start_time: "12:00", faculty: null }),
+  ], CHAIR_A);
+  assert.deepEqual(bookings.map((booking) => booking.facultyName), ["Maria S. Reyes", null, null]);
 });
 
 test("rejected schedules are excluded; every other status counts as booked", () => {

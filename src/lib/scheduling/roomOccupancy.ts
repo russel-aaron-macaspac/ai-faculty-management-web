@@ -3,8 +3,9 @@
  * and when. Every output object is built field by field from an explicit
  * allow-list so faculty, remarks, or any other schedule column can never leak
  * to the caller. Besides room and time, only the owning
- * program's name, the subject code/name, and the section are shown; faculty
- * identity, remarks, status, and ids never leave the server.
+ * program's name, the assigned faculty's display name, the subject code/name,
+ * and the section are shown; faculty email/ids, remarks, and status never
+ * leave the server.
  */
 
 export const OCCUPANCY_ROLES = ["program_chair", "dean", "admin"] as const;
@@ -35,6 +36,8 @@ export interface OccupancyBooking extends OccupancyRoom {
   subjectCode: string | null;
   subjectName: string | null;
   section: string | null;
+  /** Display name of the assigned faculty ("First M. Last"), when known. */
+  facultyName: string | null;
 }
 
 export interface RawRoom {
@@ -53,7 +56,12 @@ export interface RawOccupancyRow {
   section?: string | null;
   subject?: { code?: string | null; name?: string | null } | null;
   room?: RawRoom | null;
-  faculty?: { department_id?: number | string | null } | null;
+  faculty?: {
+    department_id?: number | string | null;
+    first_name?: string | null;
+    middle_name?: string | null;
+    last_name?: string | null;
+  } | null;
 }
 
 type ActorResult =
@@ -95,6 +103,16 @@ function toCapacity(value: unknown): number | null {
 function toText(value: unknown): string | null {
   const text = String(value ?? "").trim();
   return text ? text : null;
+}
+
+/** "First M. Last" built only from name parts; null when no name is set. */
+export function toFacultyName(faculty: RawOccupancyRow["faculty"]): string | null {
+  if (!faculty) return null;
+  const first = toText(faculty.first_name);
+  const middle = toText(faculty.middle_name);
+  const last = toText(faculty.last_name);
+  const name = [first, middle ? `${middle[0].toUpperCase()}.` : null, last].filter(Boolean).join(" ");
+  return name || null;
 }
 
 function isOwnDepartment(actor: OccupancyActor, departmentId: unknown): boolean {
@@ -164,6 +182,7 @@ export function toRoomOccupancy(
       subjectCode: toText(row.subject?.code),
       subjectName: toText(row.subject?.name),
       section: toText(row.section),
+      facultyName: toFacultyName(row.faculty),
     });
   }
   return bookings.sort((left, right) =>
