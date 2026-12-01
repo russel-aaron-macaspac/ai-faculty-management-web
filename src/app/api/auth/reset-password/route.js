@@ -43,9 +43,16 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Unable to save the new password.' }, { status: 500 });
     }
 
-    await supabase.auth.admin.updateUserById(authData.user.id, {
+    const { error: authSyncError } = await supabase.auth.admin.updateUserById(authData.user.id, {
+      password,
       user_metadata: { must_change_password: false },
     });
+    if (authSyncError && authSyncError.code !== 'same_password') {
+      console.error('[RESET PASSWORD AUTH SYNC ERROR]', authSyncError);
+      await supabase.auth.admin.updateUserById(authData.user.id, {
+        user_metadata: { must_change_password: false },
+      });
+    }
 
     return NextResponse.json({ message: 'Password updated.' });
   } catch (error) {

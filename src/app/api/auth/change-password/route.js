@@ -2,6 +2,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { validatePassword } from '@/lib/passwordPolicy';
+import { restoreAuthUser } from "@/lib/auth/restoreAuthUser";
 
 export async function POST(request) {
   try {
@@ -23,7 +24,7 @@ export async function POST(request) {
 
     const { data: user, error: userError } = await supabase
       .from("users")
-      .select("user_id, supabase_id, password_hash, status")
+      .select("user_id, supabase_id, email, first_name, middle_name, last_name, role, password_hash, status")
       .eq("user_id", userId)
       .single();
 
@@ -75,18 +76,45 @@ export async function POST(request) {
     }
 
     if (user.supabase_id) {
-      const { error: authUpdateError } = await supabase.auth.admin.updateUserById(user.supabase_id, {
+      let { error: authUpdateError } = await supabase.auth.admin.updateUserById(user.supabase_id, {
         password: newPassword,
         user_metadata: {
           must_change_password: false,
         },
       });
-      if (authUpdateError) {
+
+      if (authUpdateError?.code === "user_not_found") {
+        console.warn("[CHANGE PASSWORD] Auth user missing, restoring it for user", user.user_id);
+        ({ error: authUpdateError } = await restoreAuthUser(supabase, user, {
+          password: newPassword,
+          userMetadata: {
+            first_name: user.first_name,
+            middle_name: user.middle_name,
+            last_name: user.last_name,
+            role: user.role,
+            must_change_password: false,
+          },
+        }));
+      }
+      // Supabase Auth can already hold this password (e.g. it drifted from the DB hash
+      // after a reset). The DB hash is the source of truth for login, so that's fine —
+      // just make sure the must_change_password flag is still cleared.
+      if (authUpdateError?.code === "same_password") {
+        await supabase.auth.admin.updateUserById(user.supabase_id, {
+          user_metadata: { must_change_password: false },
+        });
+      } else if (authUpdateError) {
         await supabase
           .from("users")
           .update({ password_hash: user.password_hash, updated_at: new Date().toISOString() })
           .eq("user_id", user.user_id);
         console.error("[CHANGE PASSWORD] Auth update error:", authUpdateError);
+        if (authUpdateError.code === "weak_password") {
+          return NextResponse.json(
+            { error: authUpdateError.message || "Password is too weak or has appeared in a data breach. Please choose another." },
+            { status: 400 }
+          );
+        }
         return NextResponse.json(
           { error: "Password was not updated in authentication. Please try again." },
           { status: 500 }

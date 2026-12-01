@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server-client';
 import { NextResponse } from 'next/server';
 import { randomBytes } from 'node:crypto';
+import { restoreAuthUser } from '@/lib/auth/restoreAuthUser';
 
 async function ensureAuthUserLink(supabase, email) {
   const { data: profile, error: profileError } = await supabase
@@ -11,31 +12,19 @@ async function ensureAuthUserLink(supabase, email) {
 
   if (profileError) throw profileError;
   if (!profile || profile.status !== 'active') return null;
-  if (profile.supabase_id) return profile.supabase_id;
-
-  const { data: existingAuthUsers, error: listError } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
-  if (listError) throw listError;
-
-  let authUser = existingAuthUsers.users.find((user) => user.email?.toLowerCase() === email);
-  if (!authUser) {
-    const { data: createdAuthUser, error: createError } = await supabase.auth.admin.createUser({
-      email,
-      password: randomBytes(32).toString('hex'),
-      email_confirm: true,
-    });
-    if (createError) throw createError;
-    authUser = createdAuthUser.user;
+  if (profile.supabase_id) {
+    // Make sure the linked Auth user still exists; if it was deleted, restore it below.
+    const { data: linked, error: getError } = await supabase.auth.admin.getUserById(profile.supabase_id);
+    if (linked?.user?.id) return profile.supabase_id;
+    if (getError && getError.code !== 'user_not_found' && getError.status !== 404) throw getError;
+    console.warn('[FORGOT PASSWORD] Auth user missing, restoring it for user', profile.user_id);
   }
 
-  if (!authUser?.id) throw new Error('Supabase Auth user could not be linked.');
-
-  const { error: linkError } = await supabase
-    .from('users')
-    .update({ supabase_id: authUser.id })
-    .eq('user_id', profile.user_id);
-  if (linkError) throw linkError;
-
-  return authUser.id;
+  const { id, error } = await restoreAuthUser(supabase, profile, {
+    password: randomBytes(32).toString('hex'),
+  });
+  if (error) throw error;
+  return id;
 }
 
 export async function POST(request) {
