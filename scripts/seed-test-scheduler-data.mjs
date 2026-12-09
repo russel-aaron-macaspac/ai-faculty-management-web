@@ -12,6 +12,27 @@ const PROGRAMS = [
   { departmentId: 10, name: "Business Administration", slug: "bus", code: "BUS" },
 ];
 const SEMESTERS = ["1st", "2nd", "summer"];
+const EMAIL_DOMAIN = "sdca.edu.ph";
+// Seeded accounts look like real people, so the phone number is what marks
+// them as test data (the cleanup script deletes by this prefix).
+const TEST_PHONE_PREFIX = "TEST-PHONE-";
+const FIRST_NAMES = [
+  "Maria", "Jose", "Juan", "Ana", "Mark", "Angela", "John", "Kristine", "Paolo", "Camille",
+  "Miguel", "Patricia", "Carlo", "Bea", "Rafael", "Joanna", "Gabriel", "Nicole", "Antonio", "Sofia",
+  "Vincent", "Andrea", "Marco", "Bianca", "Ramon", "Katrina", "Daniel", "Isabel", "Francis", "Clarisse",
+  "Adrian", "Jasmine", "Enrique", "Lorraine", "Christian", "Denise", "Ricardo", "Hazel", "Joshua", "Monica",
+  "Emmanuel", "Grace", "Leonardo", "Rowena", "Jerome", "Trisha", "Benedict", "Aileen", "Noel", "Erica",
+];
+const LAST_NAMES = [
+  "Santos", "Reyes", "Cruz", "Bautista", "Ocampo", "Garcia", "Mendoza", "Torres", "Tomas", "Andrada",
+  "Castillo", "Flores", "Villanueva", "Ramos", "Castro", "Rivera", "Aquino", "Navarro", "Salazar", "Mercado",
+  "Domingo", "Gonzales", "Lopez", "Fernandez", "Aguilar", "Pascual", "Soriano", "Manalo", "Tolentino", "Valdez",
+  "Gutierrez", "Javier", "Santiago", "Dizon", "Marquez", "Lim", "Tan", "Sy", "Rosales", "Medina",
+  "Robles", "Galang", "Panganiban", "Mallari", "Lacson", "Samonte", "Buenaventura", "Evangelista", "Concepcion", "Del Rosario",
+];
+// Fixed name slots per program so a program's accounts keep the same names
+// even if FACULTY_PER_PROGRAM / PENDING_COUNT change between runs.
+const NAME_SLOTS_PER_PROGRAM = 601; // chair + up to 500 faculty + up to 100 pending
 const AVAILABILITY_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
 
 function chunks(values, size = BATCH_SIZE) {
@@ -64,8 +85,14 @@ function requireEnvironment() {
   if (!supabaseUrl) throw new Error("NEXT_PUBLIC_SUPABASE_URL is required");
   if (!serviceRoleKey) throw new Error("SUPABASE_SERVICE_ROLE_KEY is required");
   if (!password) throw new Error("TEST_ACCOUNT_PASSWORD is required");
-  if (password.length < 12 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-    throw new Error("TEST_ACCOUNT_PASSWORD must be at least 12 characters and include a letter and a number");
+  if (
+    password.length < 16
+    || !/[a-z]/.test(password)
+    || !/[A-Z]/.test(password)
+    || !/\d/.test(password)
+    || !/[^A-Za-z0-9]/.test(password)
+  ) {
+    throw new Error("TEST_ACCOUNT_PASSWORD must be at least 16 characters and include an uppercase letter, a lowercase letter, a number, and a symbol");
   }
   return { supabaseUrl, serviceRoleKey, password };
 }
@@ -99,46 +126,50 @@ async function insertBatches(supabase, table, rows, returning = null) {
   return inserted;
 }
 
+function emailPart(name) {
+  return name
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z]/g, "");
+}
+
+// 50 x 50 names give 2,500 distinct pairs. Each mixing round below can be
+// undone, so every slot under 2,500 gets its own pair (names never repeat),
+// while neighbouring slots and programs still get varied first and last names.
+function nameForSlot(slot) {
+  const size = FIRST_NAMES.length; // === LAST_NAMES.length
+  let first = slot % size;
+  let last = Math.floor(slot / size) % size;
+  for (let round = 0; round < 3; round += 1) {
+    first = (first + last * 7 + 3) % size;
+    last = (last + first * 11 + 5) % size;
+  }
+  return { firstName: FIRST_NAMES[first], lastName: LAST_NAMES[last] };
+}
+
 function makeAccounts(counts) {
   const accounts = [];
-  for (const program of PROGRAMS) {
-    accounts.push({
-      program,
-      role: "program_chair",
-      kind: "chair",
-      ordinal: 1,
-      state: "active",
-      email: `test.${program.slug}.chair01@example.test`,
-      firstName: `TEST ${program.name} Program Chair`,
-      lastName: "01",
-    });
+  const usedEmails = new Set();
+  const addAccount = (account, slot) => {
+    const { firstName, lastName } = nameForSlot(slot);
+    const base = `${emailPart(firstName)}.${emailPart(lastName)}`;
+    let email = `${base}@${EMAIL_DOMAIN}`;
+    for (let n = 2; usedEmails.has(email); n += 1) email = `${base}${n}@${EMAIL_DOMAIN}`;
+    usedEmails.add(email);
+    accounts.push({ ...account, email, firstName, lastName });
+  };
+
+  PROGRAMS.forEach((program, programIndex) => {
+    const base = programIndex * NAME_SLOTS_PER_PROGRAM;
+    addAccount({ program, role: "program_chair", kind: "chair", ordinal: 1, state: "active" }, base);
     for (let ordinal = 1; ordinal <= counts.faculty; ordinal += 1) {
-      const suffix = String(ordinal).padStart(2, "0");
-      accounts.push({
-        program,
-        role: "faculty",
-        kind: "faculty",
-        ordinal,
-        state: "active",
-        email: `test.${program.slug}.faculty${suffix}@example.test`,
-        firstName: `TEST ${program.name} Faculty`,
-        lastName: suffix,
-      });
+      addAccount({ program, role: "faculty", kind: "faculty", ordinal, state: "active" }, base + ordinal);
     }
     for (let ordinal = 1; ordinal <= counts.pending; ordinal += 1) {
-      const suffix = String(ordinal).padStart(2, "0");
-      accounts.push({
-        program,
-        role: "faculty",
-        kind: "pending",
-        ordinal,
-        state: "pending",
-        email: `test.${program.slug}.pending${suffix}@example.test`,
-        firstName: `TEST ${program.name} Pending Faculty`,
-        lastName: suffix,
-      });
+      addAccount({ program, role: "faculty", kind: "pending", ordinal, state: "pending" }, base + 500 + ordinal);
     }
-  }
+  });
   return accounts;
 }
 
@@ -156,7 +187,7 @@ function toProfileRow(account, authUserId, passwordHash) {
     password_hash: passwordHash,
     role: account.role,
     department_id: account.program.departmentId,
-    phone_number: `TEST-PHONE-${accountLabel}`,
+    phone_number: `${TEST_PHONE_PREFIX}${accountLabel}`,
     status: account.state === "active" ? "active" : "inactive",
     approval_status: account.state === "active" ? "approved" : "pending",
     status_of_appointment: "full-time",
@@ -167,7 +198,7 @@ async function provisionAccounts(supabase, accounts, password) {
   const existingRows = await fetchByValues(
     supabase,
     "users",
-    "user_id, supabase_id, email, first_name, role, department_id",
+    "user_id, supabase_id, email, phone_number, role, department_id",
     "email",
     accounts.map((account) => account.email),
   );
@@ -182,7 +213,7 @@ async function provisionAccounts(supabase, accounts, password) {
       const existing = existingByEmail.get(account.email);
       if (existing) {
         if (
-          !existing.first_name?.startsWith("TEST")
+          !existing.phone_number?.startsWith(TEST_PHONE_PREFIX)
           || String(existing.department_id) !== String(account.program.departmentId)
           || existing.role !== account.role
           || !existing.supabase_id
@@ -204,6 +235,7 @@ async function provisionAccounts(supabase, accounts, password) {
           middle_name: null,
           last_name: account.lastName,
           role: account.role,
+          seeded_test_account: true,
         },
       });
       if (error || !data?.user?.id) {
@@ -253,11 +285,27 @@ async function provisionAccounts(supabase, accounts, password) {
     throw error;
   }
 
+  // Accounts from an earlier run keep whatever password that run used; reset
+  // them so every seeded account shares TEST_ACCOUNT_PASSWORD.
+  const existingAccounts = accounts.filter((account) => account.existed);
+  for (const account of existingAccounts) {
+    const { error } = await supabase.auth.admin.updateUserById(account.supabaseId, { password });
+    if (error) throw new Error(`Could not reset the password of ${account.email}: ${error.message}`);
+  }
+  for (const idChunk of chunks(existingAccounts.map((account) => account.supabaseId))) {
+    const { error } = await supabase
+      .from("users")
+      .update({ password_hash: passwordHash })
+      .in("supabase_id", idChunk)
+      .like("phone_number", `${TEST_PHONE_PREFIX}%`);
+    if (error) throw new Error(`Could not update public.users password hashes: ${error.message}`);
+  }
+
   return {
     accounts,
     authCreated: createdAuthIds.length,
     profilesCreated: profileRows.length,
-    skipped: accounts.length - newAccounts.length,
+    skipped: existingAccounts.length,
   };
 }
 
@@ -417,11 +465,17 @@ async function main() {
   const availabilitySummary = await seedAvailability(supabase, availabilityRows);
 
   console.log("\nSeed summary:");
-  console.log(`Auth users: ${accountSummary.authCreated} created, ${accountSummary.skipped} already present`);
+  console.log(`Auth users: ${accountSummary.authCreated} created, ${accountSummary.skipped} already present (password reset)`);
   console.log(`public.users: ${accountSummary.profilesCreated} created, ${accountSummary.skipped} already present`);
   console.log(`subjects: ${subjectSummary.created} created, ${subjectSummary.skipped} already present`);
   console.log(`sections: ${sectionSummary.created} created, ${sectionSummary.skipped} already present`);
   console.log(`faculty_availability: ${availabilitySummary.created} created, ${availabilitySummary.skipped} already present`);
+
+  console.log("\nTest accounts (all use TEST_ACCOUNT_PASSWORD):");
+  for (const account of accounts) {
+    const label = account.kind === "chair" ? "program chair" : account.kind === "pending" ? "faculty (pending)" : "faculty";
+    console.log(`  ${account.email.padEnd(36)} ${account.firstName} ${account.lastName} - ${account.program.name} ${label}`);
+  }
 }
 
 main().catch((error) => {

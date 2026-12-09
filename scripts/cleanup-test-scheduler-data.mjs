@@ -44,12 +44,13 @@ async function confirmProject(projectRef) {
 }
 
 function parseArguments() {
-  const known = new Set(["--confirm", "--rooms-only"]);
+  const known = new Set(["--confirm", "--rooms-only", "--all-departments"]);
   const unknown = process.argv.slice(2).filter((argument) => !known.has(argument));
   if (unknown.length > 0) throw new Error(`Unknown argument(s): ${unknown.join(" ")}`);
   return {
     confirmed: process.argv.includes("--confirm"),
     roomsOnly: process.argv.includes("--rooms-only"),
+    allDepartments: process.argv.includes("--all-departments"),
   };
 }
 
@@ -107,35 +108,58 @@ async function deleteByIds(supabase, table, column, ids) {
   return deleted;
 }
 
-async function inspectRows(supabase) {
-  const users = await fetchPaged(
-    (from, to) => supabase
-      .from("users")
-      .select("user_id, supabase_id, email, first_name, role, department_id")
-      .in("department_id", DEPARTMENT_IDS)
-      .like("email", "%@example.test")
-      .like("first_name", "TEST%")
+// With --all-departments the department filter is dropped; the test-account
+// markers below still have to match.
+function inDepartments(query, allDepartments) {
+  return allDepartments ? query : query.in("department_id", DEPARTMENT_IDS);
+}
+
+// Seeded accounts carry real-looking names, so a user counts as test data only
+// when its phone number has the seed's TEST-PHONE- prefix AND its email is on
+// a seed domain (@sdca.edu.ph now, @example.test for accounts from older runs).
+const TEST_PHONE_PATTERN = "TEST-PHONE-%";
+const TEST_EMAIL_DOMAINS = ["@sdca.edu.ph", "@example.test"];
+
+async function fetchTestUsers(supabase, columns, allDepartments) {
+  const rows = await fetchPaged(
+    (from, to) => inDepartments(
+      supabase.from("users").select(`${columns}, email, phone_number`),
+      allDepartments,
+    )
+      .like("phone_number", TEST_PHONE_PATTERN)
       .range(from, to),
     "marked public.users rows",
+  );
+  return rows.filter((row) => {
+    const email = String(row.email || "").toLowerCase();
+    return TEST_EMAIL_DOMAINS.some((domain) => email.endsWith(domain));
+  });
+}
+
+async function inspectRows(supabase, allDepartments) {
+  const users = await fetchTestUsers(
+    supabase,
+    "user_id, supabase_id, first_name, last_name, role, department_id",
+    allDepartments,
   );
   const invalidUsers = users.filter((user) => user.user_id == null || !user.supabase_id);
   if (invalidUsers.length > 0) {
     throw new Error(`Found ${invalidUsers.length} marked public.users row(s) without both user_id and supabase_id; refusing cleanup.`);
   }
   const subjects = await fetchPaged(
-    (from, to) => supabase
-      .from("subjects")
-      .select("id, code, name, department_id")
-      .in("department_id", DEPARTMENT_IDS)
+    (from, to) => inDepartments(
+      supabase.from("subjects").select("id, code, name, department_id"),
+      allDepartments,
+    )
       .like("code", "TEST-%")
       .range(from, to),
     "marked subjects",
   );
   const sections = await fetchPaged(
-    (from, to) => supabase
-      .from("sections")
-      .select("id, name, department_id")
-      .in("department_id", DEPARTMENT_IDS)
+    (from, to) => inDepartments(
+      supabase.from("sections").select("id, name, department_id"),
+      allDepartments,
+    )
       .like("name", "TEST%")
       .range(from, to),
     "marked sections",
@@ -214,17 +238,8 @@ async function inspectRows(supabase) {
   };
 }
 
-async function inspectRoomRows(supabase) {
-  const users = await fetchPaged(
-    (from, to) => supabase
-      .from("users")
-      .select("user_id, supabase_id, role")
-      .in("department_id", DEPARTMENT_IDS)
-      .like("email", "%@example.test")
-      .like("first_name", "TEST%")
-      .range(from, to),
-    "marked public.users rows",
-  );
+async function inspectRoomRows(supabase, allDepartments) {
+  const users = await fetchTestUsers(supabase, "user_id, supabase_id, role", allDepartments);
   const rooms = await fetchPaged(
     (from, to) => supabase
       .from("rooms")
@@ -304,7 +319,7 @@ async function performCleanup(supabase, plan) {
 }
 
 async function main() {
-  const { confirmed, roomsOnly } = parseArguments();
+  const { confirmed, roomsOnly, allDepartments } = parseArguments();
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!supabaseUrl) throw new Error("NEXT_PUBLIC_SUPABASE_URL is required");
@@ -316,7 +331,7 @@ async function main() {
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
-  const plan = roomsOnly ? await inspectRoomRows(supabase) : await inspectRows(supabase);
+  const plan = roomsOnly ? await inspectRoomRows(supabase, allDepartments) : await inspectRows(supabase, allDepartments);
   showDryRun(plan);
 
   if (!confirmed) {
