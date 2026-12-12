@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { countArchivedTermSchedules, termDbErrorResponse } from "@/lib/academicTerms";
 import { canManageDepartmentRow } from "@/lib/scheduling/departmentPolicy";
 
 export async function PUT(request, { params }) {
@@ -135,7 +136,19 @@ export async function DELETE(request, { params }) {
       }
     }
 
+    // Deleting a subject also deletes its classes, which is not allowed for archived semesters.
+    if (await countArchivedTermSchedules(supabase, "subject_id", id)) {
+      return NextResponse.json(
+        { error: "This subject has classes in an archived semester, so it can't be deleted. Archived semesters are kept as history." },
+        { status: 409 }
+      );
+    }
+
     const { error: scheduleDeleteError } = await supabase.from("schedules").delete().eq("subject_id", id);
+    const scheduleDeleteTermError = scheduleDeleteError ? termDbErrorResponse(scheduleDeleteError, {
+      archivedMessage: "This subject has classes in an archived semester, so it can't be deleted.",
+    }) : null;
+    if (scheduleDeleteTermError) return NextResponse.json({ error: scheduleDeleteTermError.error }, { status: scheduleDeleteTermError.status });
     if (scheduleDeleteError) {
       console.error("[SUBJECTS DELETE ERROR] Failed to delete related schedules", scheduleDeleteError);
       return NextResponse.json({ error: "Failed to delete schedules linked to this subject" }, { status: 500 });

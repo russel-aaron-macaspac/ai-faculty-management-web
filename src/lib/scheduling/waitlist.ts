@@ -4,7 +4,7 @@
 //
 // Keep this file free of imports so it runs under `node --experimental-strip-types`.
 
-export type WaitlistStatus = "waiting" | "scheduled" | "removed";
+export type WaitlistStatus = "waiting" | "scheduled" | "removed" | "expired";
 
 /** A class the generator reported as unplaced (summarizeUnplaced / preflightUnplacedItems output). */
 export interface WaitlistSourceItem {

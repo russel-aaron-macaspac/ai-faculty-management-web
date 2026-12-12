@@ -80,10 +80,24 @@ async function fetchScheduleRowsByValues(supabase, column, values) {
   return fetchByValues(
     supabase,
     "schedules",
-    "id, faculty_id, faculty_id_uuid, created_by, subject_id, section, room_id",
+    "id, term_id, faculty_id, faculty_id_uuid, created_by, subject_id, section, room_id",
     column,
     values,
   );
+}
+
+// Classes in archived semesters are read-only (database trigger b_prevent_archived_term_write).
+// Cleanup refuses to start while any listed class is in one, instead of failing halfway.
+async function findArchivedTermSchedules(supabase, schedules) {
+  if (schedules.length === 0) return [];
+  const { data, error } = await supabase.from("academic_terms").select("id").eq("status", "archived");
+  if (error) {
+    // Before the academic-terms migration there are no archived semesters.
+    if (error.code === "42P01" || error.code === "PGRST205") return [];
+    throw new Error(`Could not inspect academic terms: ${error.message}`);
+  }
+  const archivedIds = new Set((data || []).map((term) => String(term.id)));
+  return schedules.filter((schedule) => archivedIds.has(String(schedule.term_id)));
 }
 
 function addRows(target, rows) {
@@ -193,7 +207,7 @@ async function inspectRows(supabase, allDepartments) {
     addRows(scheduleMap, await fetchPaged(
       (from, to) => supabase
         .from("schedules")
-        .select("id, faculty_id, faculty_id_uuid, created_by, subject_id, section, room_id")
+        .select("id, term_id, faculty_id, faculty_id_uuid, created_by, subject_id, section, room_id")
         .in("section", sectionNames)
         .range(from, to),
       "schedules referencing marked sections",
@@ -293,11 +307,23 @@ function showDryRun(plan) {
   if (plan.blockingSchedules.length > 0) {
     console.log("Real deletion will stop until these schedules no longer reference marked resources.");
   }
+
+  console.log(`
+Archived-semester schedules: ${plan.archivedSchedules.length} listed schedule(s) belong to an archived semester (read-only).`);
+  for (const row of plan.archivedSchedules) console.log(formatRow(row));
+  if (plan.archivedSchedules.length > 0) {
+    console.log("Real deletion will stop: archived semesters can't be changed. Remove these rows by hand with");
+    console.log("  begin; set local app.allow_archived_write = 'on'; delete from public.schedules where id in (...); commit;");
+    console.log("only if they really are disposable test data.");
+  }
 }
 
 async function performCleanup(supabase, plan) {
   if (plan.blockingSchedules.length > 0) {
     throw new Error("Cleanup stopped before deleting anything: non-test-owned schedules reference marked subjects, sections, or rooms.");
+  }
+  if (plan.archivedSchedules.length > 0) {
+    throw new Error("Cleanup stopped before deleting anything: some listed schedules belong to an archived semester (see the dry run).");
   }
 
   const summary = {};
@@ -332,6 +358,7 @@ async function main() {
     auth: { autoRefreshToken: false, persistSession: false },
   });
   const plan = roomsOnly ? await inspectRoomRows(supabase, allDepartments) : await inspectRows(supabase, allDepartments);
+  plan.archivedSchedules = await findArchivedTermSchedules(supabase, [...plan.schedulesToDelete, ...plan.blockingSchedules]);
   showDryRun(plan);
 
   if (!confirmed) {

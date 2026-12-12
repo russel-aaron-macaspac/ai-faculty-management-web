@@ -11,6 +11,7 @@ import { recordAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { resolveUserDisplayName } from "@/lib/userDisplay";
 import { markWaitlistScheduled } from "@/lib/scheduling/waitlistStore";
+import { SEMESTER_CHANGED_MESSAGE, resolveReadTerm, resolveWritableTerm, termDbErrorResponse, describeError } from "@/lib/academicTerms";
 
 function normalizeRoomName(value) {
   const name = String(value || "").trim();
@@ -244,6 +245,11 @@ export async function GET(request) {
     const facultyId = searchParams.get("facultyId");
     const actor = await getSchedulingActor(request, supabase, { allowedRoles: null });
     if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    // ?termId= selects the semester to show (archived ones stay viewable); default: the active term.
+    const termResult = await resolveReadTerm(supabase, searchParams.get("termId"));
+    if (termResult.error) return NextResponse.json({ error: termResult.error }, { status: termResult.status });
+    const { term } = termResult;
+    if (!term) return NextResponse.json({ data: [], term: null });
     const isAdmin = actor.role === "admin" || actor.normalizedRole === "registrar";
     let allowedFacultyIds = null;
     if (actor.role === "program_chair") {
@@ -264,11 +270,11 @@ export async function GET(request) {
     }
 
     if (allowedFacultyIds && allowedFacultyIds.length === 0) {
-      return NextResponse.json({ data: [] });
+      return NextResponse.json({ data: [], term });
     }
 
     const applyReadScope = (query) => {
-      let scopedQuery = query;
+      let scopedQuery = query.eq("term_id", term.id);
       if (facultyId) scopedQuery = scopedQuery.eq("faculty_id", facultyId);
       if (allowedFacultyIds) scopedQuery = scopedQuery.in("faculty_id", allowedFacultyIds);
       return scopedQuery;
@@ -304,7 +310,7 @@ export async function GET(request) {
     }
 
     if (error) {
-      console.error("[SCHEDULING GET ERROR]", error);
+      console.error(`[SCHEDULING GET ERROR]: ${describeError(error)}`, error);
       return NextResponse.json(
         { error: "Failed to fetch schedules", details: error.message ?? String(error) },
         { status: 500 }
@@ -346,9 +352,9 @@ export async function GET(request) {
       };
     });
 
-    return NextResponse.json({ data: formatted });
+    return NextResponse.json({ data: formatted, term });
   } catch (err) {
-    console.error("[SCHEDULING GET ERROR]", err);
+    console.error(`[SCHEDULING GET ERROR]: ${describeError(err)}`, err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
@@ -382,6 +388,17 @@ export async function POST(request) {
     const actor = await getSchedulingActor(request, supabase);
     if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
     const creatorRole = actor.role;
+
+    // The class goes to the semester the user is working in (body.termId; default: the active term).
+    // Upcoming semesters can be planned ahead; archived ones are read-only. A termId that has been
+    // archived since the page loaded (e.g. a rollover during generation) means the user must re-run.
+    const termResult = await resolveWritableTerm(supabase, body.termId, {
+      staleMessage: body.termId ? SEMESTER_CHANGED_MESSAGE : undefined,
+    });
+    if (termResult.error) {
+      return NextResponse.json({ error: termResult.error, code: "SEMESTER_CHANGED" }, { status: termResult.status });
+    }
+    const { term } = termResult;
 
     console.info("[SCHEDULING POST] raw facultyId:", facultyId, "createdBy:", createdBy);
 
@@ -499,6 +516,7 @@ export async function POST(request) {
         day,
         startTime: normalizedStart,
         endTime: normalizedEnd,
+        termId: term.id,
       });
     } catch (confErr) {
       console.error("[CONFLICT DETECTION ERROR]", confErr);
@@ -520,6 +538,7 @@ export async function POST(request) {
         day,
         startTime: normalizedStart,
         endTime: normalizedEnd,
+        termId: term.id,
       });
 
       return NextResponse.json(
@@ -558,6 +577,7 @@ export async function POST(request) {
       load_type: loadType,
       status: getInitialStatusForCreator(creatorRole),
       created_by: resolvedCreator.userId ?? undefined,
+      term_id: Number(term.id),
       ...(section ? { section } : {}),
     };
 
@@ -593,6 +613,11 @@ export async function POST(request) {
       insertError = fallbackInsert.error;
     }
 
+    const termError = insertError ? termDbErrorResponse(insertError, { archivedMessage: SEMESTER_CHANGED_MESSAGE }) : null;
+    if (termError) {
+      return NextResponse.json({ error: termError.error, code: "SEMESTER_CHANGED" }, { status: termError.status });
+    }
+
     if (insertError) {
       console.error("[SCHEDULING POST ERROR]", insertError);
       console.error("[SCHEDULING POST PAYLOAD]", insertPayload);
@@ -605,7 +630,7 @@ export async function POST(request) {
     }
 
     // The class has a room now, so it no longer waits on the room waiting list.
-    await markWaitlistScheduled(supabase, { subjectId, section });
+    await markWaitlistScheduled(supabase, { subjectId, section, termId: term.id });
 
     await recordAuditEvent(supabase, {
       actorName: body.createdByName,
@@ -623,7 +648,7 @@ export async function POST(request) {
       relatedId: String(inserted.id),
     });
 
-    return NextResponse.json({ message: "Schedule created", id: inserted.id }, { status: 201 });
+    return NextResponse.json({ message: "Schedule created", id: inserted.id, termId: term.id }, { status: 201 });
   } catch (err) {
     console.error("[SCHEDULING POST ERROR]", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

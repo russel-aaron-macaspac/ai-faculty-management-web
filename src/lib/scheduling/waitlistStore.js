@@ -11,7 +11,7 @@ import {
 
 export const WAITLIST_TABLE = "schedule_waitlist";
 
-const WAITLIST_COLUMNS = "id, subject_id, faculty_id, section, code, name, reason, duration_minutes, required_equipment_type, department_id, status, attempts, created_at, last_attempt_at";
+const WAITLIST_COLUMNS = "id, term_id, subject_id, faculty_id, section, code, name, reason, duration_minutes, required_equipment_type, department_id, status, attempts, created_at, last_attempt_at";
 
 /** True when the waiting list table is missing or not granted to the server role: the migration has not (fully) run. */
 export function isMissingWaitlistTable(error) {
@@ -23,9 +23,11 @@ export function isMissingWaitlistTable(error) {
 /**
  * Put the room-full classes from a failed generation on the waiting list.
  * New classes are added; classes already waiting get their reason and attempt count refreshed.
+ * Entries belong to the academic term the generation ran for (termId; the database falls back to
+ * the active term when it is missing).
  * Returns how many classes are on the list from this run (0 on any failure).
  */
-export async function addRoomFullClassesToWaitlist(supabase, { items, requestedClasses = [], facultyById, actor }) {
+export async function addRoomFullClassesToWaitlist(supabase, { items, requestedClasses = [], facultyById, actor, termId = null }) {
   try {
     const requestedByKey = new Map(requestedClasses.map((requested) => [waitlistKey(requested), requested]));
     const candidates = selectWaitlistCandidates(items).map((candidate) => {
@@ -39,11 +41,13 @@ export async function addRoomFullClassesToWaitlist(supabase, { items, requestedC
     });
     if (candidates.length === 0) return 0;
 
-    const { data: existing, error: existingError } = await supabase
+    let existingQuery = supabase
       .from(WAITLIST_TABLE)
       .select("id, subject_id, section, faculty_id, attempts")
       .eq("status", "waiting")
       .in("subject_id", [...new Set(candidates.map((candidate) => candidate.subjectId))]);
+    if (termId != null) existingQuery = existingQuery.eq("term_id", termId);
+    const { data: existing, error: existingError } = await existingQuery;
     if (existingError) throw existingError;
 
     const now = new Date().toISOString();
@@ -64,6 +68,7 @@ export async function addRoomFullClassesToWaitlist(supabase, { items, requestedC
         created_by: createdBy,
         created_at: now,
         last_attempt_at: now,
+        ...(termId != null ? { term_id: Number(termId) } : {}),
       }));
       const { error } = await supabase.from(WAITLIST_TABLE).insert(rows);
       if (error) throw error;
@@ -84,16 +89,18 @@ export async function addRoomFullClassesToWaitlist(supabase, { items, requestedC
   }
 }
 
-/** Mark waiting entries for this subject + section(s) as scheduled. Best-effort. */
-export async function markWaitlistScheduled(supabase, { subjectId, section }) {
+/** Mark waiting entries for this subject + section(s) in the class's term as scheduled. Best-effort. */
+export async function markWaitlistScheduled(supabase, { subjectId, section, termId = null }) {
   const sections = scheduleSectionNames(section);
   if (subjectId == null || sections.length === 0) return;
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from(WAITLIST_TABLE)
       .select("id, subject_id, section")
       .eq("status", "waiting")
       .eq("subject_id", String(subjectId));
+    if (termId != null) query = query.eq("term_id", termId);
+    const { data, error } = await query;
     if (error) throw error;
     const ids = findResolvedEntryIds(data || [], [{ subject_id: subjectId, section }]);
     if (ids.length === 0) return;
@@ -108,22 +115,26 @@ export async function markWaitlistScheduled(supabase, { subjectId, section }) {
 }
 
 /**
- * Waiting entries visible to the actor, oldest first. Entries whose class has
- * since been scheduled (by any route) are resolved on the way out.
+ * Waiting entries of one academic term visible to the actor, oldest first. Entries whose class
+ * has since been scheduled in that term (by any route) are resolved on the way out, unless the
+ * term is archived (read-only: nothing is changed, the list is only shown).
  */
-export async function listWaitlist(supabase, actor) {
+export async function listWaitlist(supabase, actor, { termId, readOnly = false } = {}) {
   let query = supabase.from(WAITLIST_TABLE).select(WAITLIST_COLUMNS).eq("status", "waiting").order("created_at", { ascending: true }).order("id", { ascending: true });
+  if (termId != null) query = query.eq("term_id", termId);
   if (actor.role === "program_chair") query = query.eq("department_id", String(actor.departmentId));
   const { data, error } = await query;
   if (error) throw error;
   let entries = data || [];
 
-  if (entries.length > 0) {
-    const { data: schedules, error: schedulesError } = await supabase
+  if (entries.length > 0 && !readOnly) {
+    let schedulesQuery = supabase
       .from("schedules")
       .select("subject_id, section")
       .in("subject_id", [...new Set(entries.map((entry) => entry.subject_id))])
       .neq("status", "rejected");
+    if (termId != null) schedulesQuery = schedulesQuery.eq("term_id", termId);
+    const { data: schedules, error: schedulesError } = await schedulesQuery;
     if (schedulesError) throw schedulesError;
     const resolvedIds = new Set(findResolvedEntryIds(entries, schedules || []));
     if (resolvedIds.size > 0) {
@@ -149,6 +160,7 @@ export async function listWaitlist(supabase, actor) {
 
   return entries.map((entry) => ({
     id: String(entry.id),
+    termId: entry.term_id != null ? String(entry.term_id) : null,
     subjectId: String(entry.subject_id),
     facultyId: String(entry.faculty_id),
     facultyName: facultyNameById.get(String(entry.faculty_id)) || "",

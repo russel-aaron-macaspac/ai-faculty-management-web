@@ -6,6 +6,7 @@ import { buildUnplacedErrorMessage, summarizeUnplaced } from "@/lib/scheduling/u
 import { checkRoomCapacity, preflightUnplacedItems } from "@/lib/scheduling/roomCapacityPreflight";
 import { addRoomFullClassesToWaitlist } from "@/lib/scheduling/waitlistStore";
 import { waitlistKey } from "@/lib/scheduling/waitlist";
+import { SEMESTER_CHANGED_MESSAGE, resolveWritableTerm } from "@/lib/academicTerms";
 import {
   DAYS,
   toMinutes,
@@ -583,6 +584,14 @@ export async function POST(request) {
     const supabase = createSupabaseAdminClient();
     const actor = await getSchedulingActor(request, supabase);
     if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    // Generate for the semester the user is working in (body.termId; default: the active term).
+    // Upcoming semesters can be planned ahead; archived ones are read-only. The response carries
+    // termId and the client sends it back when saving, so a rollover in between is caught there.
+    const termResult = await resolveWritableTerm(supabase, body.termId, {
+      staleMessage: body.termId ? SEMESTER_CHANGED_MESSAGE : undefined,
+    });
+    if (termResult.error) return NextResponse.json({ error: termResult.error, code: "SEMESTER_CHANGED" }, { status: termResult.status });
+    const { term } = termResult;
     const dbStart = Date.now();
     const facultyIds = [...new Set(assignments.map((assignment) => String(assignment.facultyId)))];
     const { data: faculties, error: facultyError } = await supabase
@@ -636,6 +645,7 @@ export async function POST(request) {
     const { data: assignedSchedules, error: assignedSchedulesError } = await supabase
       .from("schedules")
       .select("subject_id, faculty_id, section, room_id, day, start_time, end_time, room:rooms!schedules_room_id_fkey(name), faculty:users!schedules_faculty_id_fkey(department_id)")
+      .eq("term_id", term.id)
       .neq("status", "rejected");
     if (assignedSchedulesError) throw assignedSchedulesError;
 
@@ -684,6 +694,7 @@ export async function POST(request) {
         .from("schedules")
         .select("faculty_id, room_id, section, day, start_time, end_time, status, faculty:users!schedules_faculty_id_fkey(department_id)")
         .in("day", availableDays)
+        .eq("term_id", term.id)
         .neq("status", "rejected");
       if (error) throw error;
       const isForeign = (schedule) => actor.role === "program_chair" && String(schedule.faculty?.department_id) !== String(actor.departmentId);
@@ -747,7 +758,7 @@ export async function POST(request) {
     if (!preflight.ok) {
       console.log(`[AI SCHEDULING] Pre-flight room capacity check failed in ${Date.now() - routeStart}ms: ${preflight.message}`);
       const preflightItems = preflightUnplacedItems(preflight);
-      const waitlisted = await addRoomFullClassesToWaitlist(supabase, { items: preflightItems, requestedClasses, facultyById, actor });
+      const waitlisted = await addRoomFullClassesToWaitlist(supabase, { items: preflightItems, requestedClasses, facultyById, actor, termId: term.id });
       return NextResponse.json(
         {
           error: preflight.message,
@@ -759,6 +770,7 @@ export async function POST(request) {
           unplaced: preflightItems,
           waitlisted,
           recommendations: [],
+          termId: term.id,
         },
         { status: 422 }
       );
@@ -917,6 +929,7 @@ export async function POST(request) {
         requestedClasses,
         facultyById,
         actor,
+        termId: term.id,
       });
       return NextResponse.json(
         {
@@ -928,6 +941,7 @@ export async function POST(request) {
           waitlisted,
           // New: read-only preview of what each recommendation could place. Nothing here is saved.
           recommendations: recommendationsToReturn,
+          termId: term.id,
         },
         { status: 422 }
       );
@@ -936,7 +950,7 @@ export async function POST(request) {
     const totalRouteTime = Date.now() - routeStart;
     if (totalRouteTime > 25000) console.warn(`[AI SCHEDULING] Total route time exceeded 25 seconds: ${totalRouteTime}ms.`);
     console.log(`[AI SCHEDULING] Total route time: ${totalRouteTime}ms.`);
-    return NextResponse.json({ recommendations: conflictFreeRecommendations, unavailable });
+    return NextResponse.json({ recommendations: conflictFreeRecommendations, unavailable, termId: term.id });
   } catch (error) {
     console.error("[AI SCHEDULING GENERATE ERROR]", error);
     const status = Number.isInteger(error?.status) ? error.status : 500;
