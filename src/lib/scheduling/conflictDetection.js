@@ -88,7 +88,8 @@ async function resolveUserUuidIfNeeded(supabase, { userId, userUuid }) {
 }
 
 export async function detectScheduleConflicts(supabase, payload) {
-  const { userId = null, userUuid = null, roomId, day, startTime, endTime, excludeScheduleId } = payload;
+  // termId: only classes in the same academic term compete for a room or faculty slot.
+  const { userId = null, userUuid = null, roomId, day, startTime, endTime, excludeScheduleId, termId = null } = payload;
 
   if (!DAY_VALUES.has(day)) {
     return {
@@ -119,7 +120,8 @@ export async function detectScheduleConflicts(supabase, payload) {
     .eq("day", day)
     .neq("status", "rejected");
 
-  const scopedQuery = excludeScheduleId ? baseQuery.neq("id", excludeScheduleId) : baseQuery;
+  const termQuery = termId != null ? baseQuery.eq("term_id", termId) : baseQuery;
+  const scopedQuery = excludeScheduleId ? termQuery.neq("id", excludeScheduleId) : termQuery;
   const { data: daySchedules, error: schedulesError } = await scopedQuery;
 
   if (schedulesError) {
@@ -222,13 +224,14 @@ export async function detectScheduleConflicts(supabase, payload) {
 }
 
 export async function generateConflictSuggestions(supabase, payload) {
-  const { userId = null, userUuid = null, day, startTime, endTime } = payload;
+  const { userId = null, userUuid = null, day, startTime, endTime, termId = null } = payload;
+  const inTerm = (query) => (termId != null ? query.eq("term_id", termId) : query);
 
-  const { data: overlappingSchedules, error: overlapError } = await supabase
+  const { data: overlappingSchedules, error: overlapError } = await inTerm(supabase
     .from("schedules")
     .select("room_id, start_time, end_time")
     .eq("day", day)
-    .neq("status", "rejected");
+    .neq("status", "rejected"));
 
   if (overlapError) {
     throw overlapError;
@@ -267,12 +270,12 @@ export async function generateConflictSuggestions(supabase, payload) {
       if (availabilityError) throw availabilityError;
       facultyAvailability = availabilityData || [];
 
-      const { data: facultySchedulesData, error: facultySchedulesError } = await supabase
+      const { data: facultySchedulesData, error: facultySchedulesError } = await inTerm(supabase
         .from("schedules")
         .select("start_time, end_time")
         .eq("faculty_id_uuid", resolvedUuid)
         .eq("day", day)
-        .neq("status", "rejected");
+        .neq("status", "rejected"));
 
       if (facultySchedulesError) throw facultySchedulesError;
       facultyDaySchedules = facultySchedulesData || [];
@@ -285,12 +288,12 @@ export async function generateConflictSuggestions(supabase, payload) {
         .limit(0);
 
       facultyAvailability = [];
-      const { data: facultySchedulesData, error: facultySchedulesError } = await supabase
+      const { data: facultySchedulesData, error: facultySchedulesError } = await inTerm(supabase
         .from("schedules")
         .select("start_time, end_time")
         .eq("faculty_id", userId)
         .eq("day", day)
-        .neq("status", "rejected");
+        .neq("status", "rejected"));
 
       if (facultySchedulesError) throw facultySchedulesError;
       facultyDaySchedules = facultySchedulesData || [];

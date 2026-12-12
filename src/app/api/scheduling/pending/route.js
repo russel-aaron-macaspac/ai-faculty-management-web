@@ -1,9 +1,12 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { compareTerms } from "@/lib/academicTermRules";
+import { listTerms } from "@/lib/academicTerms";
 
 const PENDING_SELECT_BASE = `
         id,
+        term_id,
         faculty_id,
         subject_id,
         room_id,
@@ -32,6 +35,7 @@ const PENDING_SELECT_BASE = `
 
 const PENDING_SELECT_WITH_SECTION = `
         id,
+        term_id,
         faculty_id,
         section,
         subject_id,
@@ -79,13 +83,23 @@ export async function GET(request) {
     const status = statusForRole(actor.normalizedRole);
 
     if (!status) {
-      return NextResponse.json({ data: [] });
+      return NextResponse.json({ data: [], terms: [] });
     }
+
+    // Classes planned in upcoming semesters can be approved before the rollover; archived ones cannot.
+    // Active term first, then upcoming terms in chronological order.
+    const terms = (await listTerms(supabase))
+      .filter((term) => term.status === "active" || term.status === "upcoming")
+      .sort((left, right) => (left.status === "active" ? -1 : right.status === "active" ? 1 : compareTerms(left, right)));
+    if (terms.length === 0) return NextResponse.json({ data: [], terms: [] });
+    const termIds = terms.map((term) => term.id);
+    const termById = new Map(terms.map((term) => [term.id, term]));
 
     let { data, error } = await supabase
       .from("schedules")
       .select(PENDING_SELECT_WITH_SECTION)
       .eq("status", status)
+      .in("term_id", termIds)
       .order("created_at", { ascending: true });
 
     if (error && isMissingSectionColumnError(error)) {
@@ -93,6 +107,7 @@ export async function GET(request) {
         .from("schedules")
         .select(PENDING_SELECT_BASE)
         .eq("status", status)
+        .in("term_id", termIds)
         .order("created_at", { ascending: true });
 
       data = fallbackResponse.data;
@@ -105,8 +120,12 @@ export async function GET(request) {
     }
 
     return NextResponse.json({
+      terms,
       data: (data || []).map((row) => ({
         id: row.id,
+        termId: String(row.term_id),
+        termLabel: termById.get(String(row.term_id))?.label ?? "",
+        termStatus: termById.get(String(row.term_id))?.status ?? null,
         facultyId: String(row.faculty_id),
         facultyName: row.faculty
           ? [row.faculty.first_name, row.faculty.middle_name, row.faculty.last_name].filter(Boolean).join(" ")

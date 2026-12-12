@@ -7,6 +7,7 @@ import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canUseSectionForSchedule, canUseSubjectForSchedule } from "@/lib/scheduling/departmentPolicy";
 import { loadProgramNamesForConflicts, redactConflictsForActor } from "@/lib/scheduling/conflictRedaction";
 import { notifyAllUsers } from "@/lib/notifications";
+import { assertScheduleWritable, termDbErrorResponse } from "@/lib/academicTerms";
 
 function isMissingSectionColumnError(error) {
   const message = `${error?.message || ""} ${error?.details || ""}`.toLowerCase();
@@ -106,6 +107,10 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: "Schedule not found" }, { status: 404 });
     }
 
+    // Classes in an archived semester are read-only; the conflict check stays within the class's own term.
+    const scheduleTerm = await assertScheduleWritable(supabase, id);
+    if (scheduleTerm.error) return NextResponse.json({ error: scheduleTerm.error }, { status: scheduleTerm.status });
+
     if (schedule.status === "approved") {
       return NextResponse.json({ error: "Approved schedules cannot be edited" }, { status: 409 });
     }
@@ -180,6 +185,7 @@ export async function PUT(request, { params }) {
         startTime: normalizedStart,
         endTime: normalizedEnd,
         excludeScheduleId: id,
+        termId: scheduleTerm.termId,
       });
     } catch (conflictError) {
       console.error("[SCHEDULING UPDATE CONFLICT ERROR]", conflictError);
@@ -197,6 +203,7 @@ export async function PUT(request, { params }) {
           day,
           startTime: normalizedStart,
           endTime: normalizedEnd,
+          termId: scheduleTerm.termId,
         });
       } catch (suggestionError) {
         console.error("[SCHEDULING UPDATE SUGGESTIONS ERROR]", suggestionError);
@@ -249,6 +256,9 @@ export async function PUT(request, { params }) {
       updateError = fallbackUpdate.error;
     }
 
+    const updateTermError = updateError ? termDbErrorResponse(updateError) : null;
+    if (updateTermError) return NextResponse.json({ error: updateTermError.error }, { status: updateTermError.status });
+
     if (updateError) {
       console.error("[SCHEDULING UPDATE ERROR]", updateError);
       return NextResponse.json({ error: "Failed to update schedule" }, { status: 500 });
@@ -281,6 +291,9 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: "Schedule not found" }, { status: 404 });
     }
 
+    const scheduleTerm = await assertScheduleWritable(supabase, id);
+    if (scheduleTerm.error) return NextResponse.json({ error: scheduleTerm.error }, { status: scheduleTerm.status });
+
     if (schedule.status === "approved") {
       return NextResponse.json({ error: "Approved schedules cannot be deleted" }, { status: 409 });
     }
@@ -302,6 +315,9 @@ export async function DELETE(request, { params }) {
     }
 
     const { error: deleteError } = await supabase.from("schedules").delete().eq("id", id);
+
+    const deleteTermError = deleteError ? termDbErrorResponse(deleteError) : null;
+    if (deleteTermError) return NextResponse.json({ error: deleteTermError.error }, { status: deleteTermError.status });
 
     if (deleteError) {
       console.error("[SCHEDULING DELETE ERROR]", deleteError);

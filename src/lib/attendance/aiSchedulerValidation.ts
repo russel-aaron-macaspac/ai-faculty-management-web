@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { getActiveTermId } from '@/lib/academicTerms';
 
 // Detect missing-column errors from Postgres/Supabase responses.
 function isMissingColumnError(err: unknown, columnName: string): boolean {
@@ -321,6 +322,9 @@ export async function getTodaySchedule(
       ? (facultyRecord as { supabase_id?: string }).supabase_id
       : null;
 
+  // Attendance follows the active semester only (archived and upcoming classes don't count).
+  const activeTermId = await getActiveTermId(supabase);
+
   let modernQuery = supabase
     .from('schedules')
     .select(
@@ -341,6 +345,8 @@ export async function getTodaySchedule(
     .eq('day', dayName)
     .neq('status', 'rejected')
     .order('start_time', { ascending: true });
+
+  if (activeTermId) modernQuery = modernQuery.eq('term_id', activeTermId);
 
   if (facultyUuid) {
     modernQuery = modernQuery.or(`faculty_id.eq.${userId},faculty_id_uuid.eq.${facultyUuid}`);
@@ -371,6 +377,8 @@ export async function getTodaySchedule(
       )
       .eq('day', dayName)
       .order('start_time', { ascending: true });
+
+    if (activeTermId) fallbackModernQuery = fallbackModernQuery.eq('term_id', activeTermId);
 
     if (facultyUuid) {
       fallbackModernQuery = fallbackModernQuery.or(`faculty_id.eq.${userId},faculty_id_uuid.eq.${facultyUuid}`);

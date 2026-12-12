@@ -10,6 +10,7 @@ import {
   toProgramNames,
   toRoomOccupancy,
 } from "@/lib/scheduling/roomOccupancy";
+import { resolveReadTerm } from "@/lib/academicTerms";
 
 // Only the columns needed to place a booking on a room grid, compute the "mine"
 // flag / program name, and label the class (incl. the assigned faculty's name).
@@ -26,7 +27,7 @@ const OCCUPANCY_SELECT = `
   faculty:users!schedules_faculty_id_fkey (first_name, middle_name, last_name, department_id)
 `;
 
-/* GET /api/scheduling/room-occupancy?roomId=&day= (read-only) */
+/* GET /api/scheduling/room-occupancy?roomId=&day=&termId= (read-only; default term: the active one) */
 export async function GET(request) {
   try {
     const supabase = createSupabaseAdminClient();
@@ -40,7 +41,13 @@ export async function GET(request) {
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const { filters } = parsed;
 
+    const termResult = await resolveReadTerm(supabase, new URL(request.url).searchParams.get("termId"));
+    if (termResult.error) return NextResponse.json({ error: termResult.error }, { status: termResult.status });
+    const { term } = termResult;
+
     let scheduleQuery = supabase.from("schedules").select(OCCUPANCY_SELECT).neq("status", "rejected");
+    // No active term: nothing is booked.
+    scheduleQuery = term ? scheduleQuery.eq("term_id", term.id) : scheduleQuery.eq("term_id", -1);
     if (filters.roomId) scheduleQuery = scheduleQuery.eq("room_id", filters.roomId);
     if (filters.day) scheduleQuery = scheduleQuery.eq("day", filters.day);
 
@@ -61,7 +68,7 @@ export async function GET(request) {
     const programNames = toProgramNames(departmentsResponse.error ? [] : departmentsResponse.data);
     const bookings = filterOccupancyBookings(toRoomOccupancy(schedulesResponse.data, authorization.actor, programNames), filters);
 
-    return NextResponse.json({ data: { rooms, bookings } });
+    return NextResponse.json({ data: { rooms, bookings }, term });
   } catch (err) {
     console.error("[ROOM OCCUPANCY GET ERROR]", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

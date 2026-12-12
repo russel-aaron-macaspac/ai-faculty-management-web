@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { buildProgramColorMap, colorForProgram, OWN_PROGRAM_COLOR, type ProgramColor } from '@/lib/scheduling/programColors';
+import { withTermParam } from '@/lib/termSelection';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const BOARD_START = 7 * 60;
@@ -135,7 +136,7 @@ export function RoomWeekBoard({ bookings, colorOf }: Readonly<{ bookings: Bookin
 }
 
 /** Every program's classes, grouped by room. Reads the shared room-occupancy feed. */
-export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: unknown }>) {
+export function AllProgramsRoomSchedule({ refreshKey, termId }: Readonly<{ refreshKey?: unknown; termId?: string | null }>) {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -148,7 +149,7 @@ export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: 
       setLoading(true);
       setError('');
       try {
-        const response = await fetch('/api/scheduling/room-occupancy', { cache: 'no-store' });
+        const response = await fetch(withTermParam('/api/scheduling/room-occupancy', termId ?? null), { cache: 'no-store' });
         const payload = await response.json().catch(() => null);
         if (!response.ok) throw new Error(payload?.error || 'Could not load room schedules.');
         if (!cancelled) setBookings(Array.isArray(payload?.data?.bookings) ? payload.data.bookings : []);
@@ -163,7 +164,7 @@ export function AllProgramsRoomSchedule({ refreshKey }: Readonly<{ refreshKey?: 
     };
     void load();
     return () => { cancelled = true; };
-  }, [refreshKey]);
+  }, [refreshKey, termId]);
 
   const programColors = useMemo(() => buildProgramColorMap(bookings.filter((booking) => !booking.mine).map(programLabel)), [bookings]);
   const hasOwn = bookings.some((booking) => booking.mine);

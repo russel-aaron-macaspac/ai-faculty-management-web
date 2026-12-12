@@ -19,6 +19,8 @@ import { getClearanceOfficeIdForRole, isApprovalOfficer, getClearancePageInfo, g
 import { StoredUser, normalize } from '@/lib/stringUtils';
 import { toast } from '@/lib/toast';
 import { PopupDialog } from '@/components/ui/popup-dialog';
+import { academicTermService } from '@/services/academicTermService';
+import { semesterLabel } from '@/lib/academicTermRules';
 import { ClearanceRequirementsPanel } from '@/components/ClearanceRequirementsPanel';
 import { AcademicClearanceForm, ClearanceFormRow } from '@/components/AcademicClearanceForm';
 import { FileDecisionChecklist } from '@/components/clearance/FileDecisionChecklist';
@@ -87,12 +89,25 @@ export default function ClearancePage() {
   const [selectedFaculty, setSelectedFaculty] = useState<AdminFacultyProgress | null>(null);
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
   const [shouldPrintAfterPreviewClose, setShouldPrintAfterPreviewClose] = useState(false);
-  const [academicYear] = useState(() => {
+  // The active academic term names the clearance period; today's date is only the fallback
+  // (no active term, or the request failed).
+  const [academicYear, setAcademicYear] = useState(() => {
     const today = new Date();
     const startYear = today.getMonth() >= 5 ? today.getFullYear() : today.getFullYear() - 1;
     return `${startYear}-${startYear + 1}`;
   });
-  const [semester] = useState(() => (new Date().getMonth() >= 5 ? '1st Semester' : '2nd Semester'));
+  const [semester, setSemester] = useState(() => (new Date().getMonth() >= 5 ? '1st Semester' : '2nd Semester'));
+  useEffect(() => {
+    let cancelled = false;
+    academicTermService.getActive()
+      .then((term) => {
+        if (cancelled || !term) return;
+        setAcademicYear(term.academicYear);
+        setSemester(semesterLabel(term.semester));
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
   const [remarkText, setRemarkText] = useState('');
   const [remarkSaving, setRemarkSaving] = useState(false);
   const [deleteReminder, setDeleteReminder] = useState<{ record: Clearance; noteId: string } | null>(null);

@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from '@/lib/supabase/server-client';
 import { NextResponse } from 'next/server';
 import { FACULTY_REQUIRED_OFFICES } from '@/lib/clearanceOffices';
+import { getActiveTermId } from '@/lib/academicTerms';
 
 function isoDateDaysAgo(days) {
   const d = new Date();
@@ -174,11 +175,15 @@ export async function GET(request) {
 
       // Check for schedule conflicts for this user
       try {
-        const { data: userSchedules, error: schedErr } = await supabase
+        // Only the active semester: classes in other terms never overlap in practice.
+        const activeTermId = await getActiveTermId(supabase);
+        let userSchedulesQuery = supabase
           .from('schedules')
           .select('id, day, start_time, end_time, room_id, status')
           .eq('faculty_id', userId)
           .neq('status', 'rejected');
+        if (activeTermId) userSchedulesQuery = userSchedulesQuery.eq('term_id', activeTermId);
+        const { data: userSchedules, error: schedErr } = await userSchedulesQuery;
 
         if (!schedErr && Array.isArray(userSchedules)) {
           // detect overlaps within user's schedules

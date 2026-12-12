@@ -1,4 +1,13 @@
 import { FacultyAvailability, Schedule } from '@/types/schedule';
+import { getSelectedTermId } from '@/lib/termSelection';
+
+/** Thrown when the semester being edited was archived (rolled over) in the meantime. */
+export class SemesterChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SemesterChangedError';
+  }
+}
 
 interface CreateSchedulePayload {
   facultyId: string;
@@ -15,6 +24,8 @@ interface CreateSchedulePayload {
   loadType: 'regular' | 'overload';
   createdBy: string;
   creatorRole: string;
+  /** Semester the class belongs to. Default: the selected semester (else the active one). */
+  termId?: string | null;
 }
 
 interface UpdateSchedulePayload {
@@ -66,13 +77,15 @@ interface SchedulingConflictResponse {
 }
 
 export const scheduleService = {
-  async getSchedules(facultyId?: string, actor?: { id: string; role: string }): Promise<Schedule[]> {
+  /** Classes of one semester: termId, else the selected semester, else the active one. */
+  async getSchedules(facultyId?: string, actor?: { id: string; role: string }, termId: string | null = getSelectedTermId()): Promise<Schedule[]> {
     const params = new URLSearchParams();
     if (facultyId) params.set('facultyId', facultyId);
     if (actor?.id) {
       params.set('actorId', actor.id);
       params.set('actorRole', actor.role);
     }
+    if (termId) params.set('termId', termId);
     const query = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`/api/scheduling${query}`);
 
@@ -113,12 +126,16 @@ export const scheduleService = {
     const res = await fetch('/api/scheduling', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(values),
+      body: JSON.stringify({ ...values, termId: values.termId ?? getSelectedTermId() }),
     });
 
     if (res.status === 409) {
-      const conflict = (await res.json()) as SchedulingConflictResponse;
-      return { success: false, conflict };
+      const body = await res.json();
+      // A 409 is either a scheduling conflict or "this semester was archived meanwhile".
+      if (body?.code === 'SEMESTER_CHANGED' || !body?.conflict_type) {
+        throw new SemesterChangedError(body?.error ?? 'The semester changed. Reload the page and try again.');
+      }
+      return { success: false, conflict: body as SchedulingConflictResponse };
     }
 
     if (!res.ok) {
@@ -191,6 +208,7 @@ export const scheduleService = {
     return res.json();
   },
 
+  /** Pending classes of the active and upcoming semesters; each row carries termId / termLabel. */
   async getPendingApprovals(role: string): Promise<Schedule[]> {
     const res = await fetch(`/api/scheduling/pending?role=${encodeURIComponent(role)}`);
 

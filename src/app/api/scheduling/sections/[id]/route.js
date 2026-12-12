@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canManageDepartmentRow } from "@/lib/scheduling/departmentPolicy";
 import { isSectionUsedInSchedules } from "@/lib/scheduling/sectionUsage";
+import { termDbErrorResponse } from "@/lib/academicTerms";
 
 function isMissingSectionsTableError(error) {
   const message = `${error?.message || ""} ${error?.details || ""}`.toLowerCase();
@@ -132,6 +133,20 @@ export async function DELETE(request, { params }) {
       offset += batchSize;
     }
 
+    // Classes can also reference the section by id (schedules.section_id, ON DELETE SET NULL).
+    // Deleting would clear that link on every class, which archived semesters don't allow.
+    if (!hasMatchingSchedule) {
+      const { count: linkedCount, error: linkedError } = await supabase
+        .from("schedules")
+        .select("id", { count: "exact", head: true })
+        .eq("section_id", id);
+      if (linkedError && linkedError.code !== "42703") {
+        console.error("[SECTIONS DELETE SCHEDULE CHECK ERROR]", linkedError);
+        return NextResponse.json({ error: "Could not verify whether the section is in use" }, { status: 500 });
+      }
+      hasMatchingSchedule = Boolean(linkedCount);
+    }
+
     if (hasMatchingSchedule) {
       return NextResponse.json(
         { error: "Cannot delete this section because it is assigned to one or more saved schedules." },
@@ -140,6 +155,10 @@ export async function DELETE(request, { params }) {
     }
 
     const { error } = await supabase.from("sections").delete().eq("id", id);
+    const termError = error ? termDbErrorResponse(error, {
+      archivedMessage: "This section is used by classes in an archived semester, so it can't be deleted.",
+    }) : null;
+    if (termError) return NextResponse.json({ error: termError.error }, { status: termError.status });
     if (error) {
       if (isMissingSectionsTableError(error)) {
         return NextResponse.json(

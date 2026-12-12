@@ -41,7 +41,8 @@ function AdminDashboardContent() {
         const faculties = await facultyService.getFaculty();
         setFacultyCount(faculties.length);
 
-        const schedules = await scheduleService.getSchedules();
+        // Dashboards always show the active semester, not the one picked on a scheduling page.
+        const schedules = await scheduleService.getSchedules(undefined, undefined, null);
         const now = new Date();
         const nowMinutes = now.getHours() * 60 + now.getMinutes();
         const active = schedules.filter((s) => {

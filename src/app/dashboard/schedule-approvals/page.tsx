@@ -11,7 +11,9 @@ import { Schedule } from '@/types/schedule';
 import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { toast } from '@/lib/toast';
 import { PopupDialog } from '@/components/ui/popup-dialog';
-import { CheckCircle2, Clock, Loader2, XCircle, CalendarCheck2 } from 'lucide-react';
+import { CheckCircle2, Clock, Loader2, XCircle, CalendarCheck2, CalendarRange } from 'lucide-react';
+import { TermStatusPill } from '@/components/TermSelector';
+import type { AcademicTermStatus } from '@/types/academicTerm';
 
 type LocalUser = {
   id: string;
@@ -84,34 +86,48 @@ function ScheduleApprovalsContent() {
     return { total, facultyCount, approvedReady };
   }, [pendingSchedules]);
 
-  const groupedSchedules = useMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        key: string;
-        name: string;
-        schedules: Schedule[];
-      }
-    >();
+  // Pending classes come from the active semester and any upcoming ones (planned ahead).
+  // Group them by semester first (active, then upcoming), then by faculty member.
+  const termGroups = useMemo(() => {
+    type FacultyGroup = { key: string; name: string; schedules: Schedule[] };
+    const terms = new Map<string, { termId: string; label: string; status: AcademicTermStatus | null; groups: Map<string, FacultyGroup>; count: number }>();
 
     pendingSchedules.forEach((item) => {
-      const key = String(item.facultyId || item.facultyName || item.id);
-      const name = item.facultyName || 'Unknown Faculty';
-      const existing = groups.get(key);
+      const termId = item.termId ?? 'unknown';
+      let term = terms.get(termId);
+      if (!term) {
+        term = {
+          termId,
+          label: item.termLabel || 'Unknown semester',
+          status: (item.termStatus as AcademicTermStatus | null | undefined) ?? null,
+          groups: new Map(),
+          count: 0,
+        };
+        terms.set(termId, term);
+      }
+      term.count += 1;
 
+      const facultyKey = String(item.facultyId || item.facultyName || item.id);
+      const key = `${termId}:${facultyKey}`;
+      const existing = term.groups.get(key);
       if (existing) {
         existing.schedules.push(item);
         return;
       }
-
-      groups.set(key, {
-        key,
-        name,
-        schedules: [item],
-      });
+      term.groups.set(key, { key, name: item.facultyName || 'Unknown Faculty', schedules: [item] });
     });
 
-    return Array.from(groups.values()).sort((left, right) => left.name.localeCompare(right.name));
+    return Array.from(terms.values())
+      .sort((left, right) => {
+        const leftRank = left.status === 'active' ? 0 : 1;
+        const rightRank = right.status === 'active' ? 0 : 1;
+        // Labels read "AY 2026-2027 · 1st Semester", so text order is chronological.
+        return leftRank - rightRank || left.label.localeCompare(right.label);
+      })
+      .map((term) => ({
+        ...term,
+        groups: Array.from(term.groups.values()).sort((left, right) => left.name.localeCompare(right.name)),
+      }));
   }, [pendingSchedules]);
 
   const toggleGroup = (groupKey: string) => {
@@ -210,11 +226,22 @@ function ScheduleApprovalsContent() {
       </div>
     );
   } else if (pendingSchedules.length === 0) {
-    queueContent = <div className="py-10 text-center text-slate-500">No schedules are waiting for dean approval.</div>;
+    queueContent = <div className="py-10 text-center text-slate-500">No schedules are waiting for {approvalLabel} approval.</div>;
   } else {
     queueContent = (
-      <div className="space-y-4">
-        {groupedSchedules.map((group) => (
+      <div className="space-y-8">
+        {termGroups.map((term) => (
+      <section key={term.termId} className="space-y-4" aria-label={term.label}>
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+          <CalendarRange className="h-5 w-5 text-[#D4A017]" />
+          <h2 className="text-lg font-semibold text-slate-900">{term.label}</h2>
+          {term.status && <TermStatusPill status={term.status} />}
+          <span className="text-sm text-slate-500">
+            {term.count} pending class{term.count === 1 ? '' : 'es'}
+            {term.status === 'upcoming' ? ' · planned ahead for next semester' : ''}
+          </span>
+        </div>
+        {term.groups.map((group) => (
           <Card key={group.key} className="overflow-hidden border-slate-200 shadow-sm">
             <CardHeader className="border-b border-slate-200 bg-slate-50/70">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -296,6 +323,8 @@ function ScheduleApprovalsContent() {
               </CardContent>
             )}
           </Card>
+        ))}
+      </section>
         ))}
       </div>
     );

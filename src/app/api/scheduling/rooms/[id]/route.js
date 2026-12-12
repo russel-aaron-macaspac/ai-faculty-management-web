@@ -1,6 +1,7 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
+import { countArchivedTermSchedules, termDbErrorResponse } from "@/lib/academicTerms";
 
 function isAllocatableRoom(name) {
   return !/\b(tba|tbd|online|virtual|remote)\b/i.test(String(name || ""));
@@ -98,10 +99,18 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: "Failed to check whether the room is in use" }, { status: 500 });
     }
     if (count) {
+      // Classes in archived semesters can't be reassigned or removed, so say so instead.
+      if (await countArchivedTermSchedules(supabase, "room_id", id)) {
+        return NextResponse.json({ error: "This room is used by classes in an archived semester, so it can't be deleted. Archived semesters are kept as history." }, { status: 409 });
+      }
       return NextResponse.json({ error: "This room has schedules assigned. Reassign or remove those schedules before deleting it." }, { status: 409 });
     }
 
     const { error } = await supabase.from("rooms").delete().eq("id", id);
+    const termError = error ? termDbErrorResponse(error, {
+      archivedMessage: "This room is used by classes in an archived semester, so it can't be deleted.",
+    }) : null;
+    if (termError) return NextResponse.json({ error: termError.error }, { status: termError.status });
     if (error) {
       console.error("[ROOMS DELETE ERROR]", error);
       return NextResponse.json({ error: "Failed to delete room" }, { status: 500 });
