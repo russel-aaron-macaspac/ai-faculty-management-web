@@ -1,9 +1,14 @@
 import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
+import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 
 function normalizeRoomName(value) {
   const name = String(value || "").trim();
   return /^(tba|tbd)(\s*[-: ].*)?$/i.test(name) ? "TBA" : name;
+}
+
+function isAllocatableRoom(name) {
+  return !/\b(tba|tbd|online|virtual|remote)\b/i.test(String(name || ""));
 }
 
 export async function GET() {
@@ -19,7 +24,10 @@ export async function GET() {
       return NextResponse.json({ error: "Failed to fetch rooms" }, { status: 500 });
     }
 
-    return NextResponse.json({ data: (data || []).map((room) => ({ ...room, name: normalizeRoomName(room.name) })) });
+    const rooms = (data || [])
+      .map((room) => ({ ...room, name: normalizeRoomName(room.name) }))
+      .filter((room) => isAllocatableRoom(room.name));
+    return NextResponse.json({ data: rooms });
   } catch (err) {
     console.error("[ROOMS GET ERROR]", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
@@ -28,20 +36,27 @@ export async function GET() {
 
 export async function POST(request) {
   try {
+    const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase);
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+    if (!actor.isAdmin) return NextResponse.json({ error: "Admin access required" }, { status: 403 });
+
     const body = await request.json();
     const name = normalizeRoomName(body?.name);
     const capacity = Number(body?.capacity);
     const equipmentType = body?.equipmentType === null || body?.equipmentType === undefined || body?.equipmentType === "" ? null : String(body.equipmentType).trim().toLowerCase();
 
-    if (!name || Number.isNaN(capacity) || capacity <= 0) {
+    if (!name || !Number.isFinite(capacity) || capacity <= 0) {
       return NextResponse.json({ error: "name and valid capacity are required" }, { status: 400 });
+    }
+    if (!isAllocatableRoom(name)) {
+      return NextResponse.json({ error: "Only physical rooms can be added; TBA and online rooms are not supported." }, { status: 400 });
     }
 
     if (equipmentType !== null && !["computer", "networking_tools"].includes(equipmentType)) {
       return NextResponse.json({ error: "equipmentType must be computer or networking_tools" }, { status: 400 });
     }
 
-    const supabase = createSupabaseAdminClient();
     const { data, error } = await supabase
       .from("rooms")
       .insert({ name, capacity, equipment_type: equipmentType })
