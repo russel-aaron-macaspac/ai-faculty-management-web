@@ -22,12 +22,12 @@ function formatSectionName(name) {
 export async function GET(request) {
   try {
     const supabase = createSupabaseAdminClient();
-    const actor = await getSchedulingActor(request, supabase);
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: ["program_chair"] });
     if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
 
     let sectionQuery = supabase
       .from("sections")
-      .select("id, name, department_id")
+      .select("id, name, department_id, year_level")
       .order("name", { ascending: true });
     if (!actor.isAdmin) sectionQuery = sectionQuery.eq("department_id", actor.departmentId);
     const { data, error } = await sectionQuery;
@@ -50,16 +50,17 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
+    const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: ["program_chair"] });
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
     const body = await request.json();
     const name = String(body?.name || "").trim();
-
-    if (!name) {
-      return NextResponse.json({ error: "name is required" }, { status: 400 });
+    if (!name) return NextResponse.json({ error: "name is required" }, { status: 400 });
+    const yearLevel = Number(body?.yearLevel);
+    if (!Number.isSafeInteger(yearLevel) || yearLevel < 1 || yearLevel > 4) {
+      return NextResponse.json({ error: "yearLevel must be an integer from 1 to 4" }, { status: 400 });
     }
-
-    const supabase = createSupabaseAdminClient();
-    const actor = await getSchedulingActor(request, supabase);
-    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
 
     const requestedDepartmentId = body?.departmentId;
     const departmentId = getCreateDepartmentId(actor, requestedDepartmentId);
@@ -81,8 +82,8 @@ export async function POST(request) {
 
     const { data, error } = await supabase
       .from("sections")
-      .insert({ name, department_id: Number(departmentId) })
-      .select("id, name, department_id")
+      .insert({ name, department_id: Number(departmentId), year_level: yearLevel })
+      .select("id, name, department_id, year_level")
       .single();
 
     if (error) {

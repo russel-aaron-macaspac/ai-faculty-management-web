@@ -307,7 +307,7 @@ export const scheduleService = {
     return res.json();
   },
 
-  async createSection(values: SectionPayload) {
+  async createSection(values: SectionPayload & { yearLevel: number }) {
     const res = await fetch('/api/scheduling/sections', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

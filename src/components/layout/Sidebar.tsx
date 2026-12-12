@@ -138,6 +138,10 @@ export function Sidebar({ user, notificationState, collapsed = false, onToggle }
   }
 
   if (user?.role === 'program_chair') {
+    links.push({ href: '/sections/manage', label: 'Manage Sections', icon: BookOpen });
+  }
+
+  if (user?.role === 'program_chair') {
     links.push({ href: '/section-matrix', label: 'Master Schedules', icon: BookOpen });
   }
 

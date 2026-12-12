@@ -2,6 +2,7 @@ import { createSupabaseAdminClient } from "@/lib/supabase/server-client";
 import { NextResponse } from "next/server";
 import { getSchedulingActor } from "@/lib/scheduling/schedulingActor";
 import { canManageDepartmentRow } from "@/lib/scheduling/departmentPolicy";
+import { isSectionUsedInSchedules } from "@/lib/scheduling/sectionUsage";
 
 function isMissingSectionsTableError(error) {
   const message = `${error?.message || ""} ${error?.details || ""}`.toLowerCase();
@@ -14,6 +15,10 @@ function isMissingSectionsTableError(error) {
 
 export async function PUT(request, { params }) {
   try {
+    const supabase = createSupabaseAdminClient();
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: ["program_chair"] });
+    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
+
     const { id } = await params;
     const body = await request.json();
 
@@ -29,10 +34,6 @@ export async function PUT(request, { params }) {
     if (Object.keys(payload).length === 0) {
       return NextResponse.json({ error: "No fields provided to update" }, { status: 400 });
     }
-
-    const supabase = createSupabaseAdminClient();
-    const actor = await getSchedulingActor(request, supabase);
-    if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
 
     const { data: currentSection, error: currentSectionError } = await supabase
       .from("sections")
@@ -82,14 +83,14 @@ export async function PUT(request, { params }) {
 
 export async function DELETE(request, { params }) {
   try {
-    const { id } = await params;
     const supabase = createSupabaseAdminClient();
-    const actor = await getSchedulingActor(request, supabase);
+    const actor = await getSchedulingActor(request, supabase, { allowedRoles: ["program_chair"] });
     if (actor.error) return NextResponse.json({ error: actor.error }, { status: actor.status });
 
+    const { id } = await params;
     const { data: currentSection, error: currentSectionError } = await supabase
       .from("sections")
-      .select("id, department_id")
+      .select("id, name, department_id")
       .eq("id", id)
       .maybeSingle();
     if (currentSectionError) {
@@ -105,6 +106,37 @@ export async function DELETE(request, { params }) {
     if (!currentSection) return NextResponse.json({ error: "Section not found" }, { status: 404 });
     if (!canManageDepartmentRow(actor, currentSection.department_id)) {
       return NextResponse.json({ error: "You can only delete sections in your department" }, { status: 403 });
+    }
+
+    const batchSize = 500;
+    let offset = 0;
+    let hasMatchingSchedule = false;
+    while (!hasMatchingSchedule) {
+      const { data: schedules, error: scheduleError } = await supabase
+        .from("schedules")
+        .select("id, section")
+        .not("section", "is", null)
+        .order("id", { ascending: true })
+        .range(offset, offset + batchSize - 1);
+      if (scheduleError) {
+        console.error("[SECTIONS DELETE SCHEDULE CHECK ERROR]", scheduleError);
+        return NextResponse.json({ error: "Could not verify whether the section is in use" }, { status: 500 });
+      }
+      if (!Array.isArray(schedules)) {
+        console.error("[SECTIONS DELETE SCHEDULE CHECK ERROR] Schedule query returned invalid data");
+        return NextResponse.json({ error: "Could not verify whether the section is in use" }, { status: 500 });
+      }
+
+      hasMatchingSchedule = isSectionUsedInSchedules(currentSection.name, schedules);
+      if (hasMatchingSchedule || schedules.length < batchSize) break;
+      offset += batchSize;
+    }
+
+    if (hasMatchingSchedule) {
+      return NextResponse.json(
+        { error: "Cannot delete this section because it is assigned to one or more saved schedules." },
+        { status: 409 }
+      );
     }
 
     const { error } = await supabase.from("sections").delete().eq("id", id);
