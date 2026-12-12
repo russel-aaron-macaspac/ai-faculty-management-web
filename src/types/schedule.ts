@@ -24,6 +24,10 @@ export interface Schedule {
   approvedBy?: string | null;
   approvedAt?: string | null;
   remarks?: string | null;
+  /** Semester (academic term) of the class; set on pending approvals. */
+  termId?: string;
+  termLabel?: string;
+  termStatus?: 'active' | 'upcoming' | 'archived' | null;
   subject: {
     id: string;
     code: string | null;

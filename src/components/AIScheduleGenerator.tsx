@@ -12,6 +12,8 @@ import { formatTimeToTwelveHour } from '@/lib/timeUtils';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { parseNeedsAttentionItems, UNPLACED_CAUSE_LABELS, type NeedsAttentionItem, type UnplacedCause } from '@/lib/scheduling/unplacedSummary';
 import { parseWaitlistEntries, waitlistToSelections, type WaitlistEntry } from '@/lib/scheduling/waitlist';
+import { withTermParam } from '@/lib/termSelection';
+import { SemesterChangedError } from '@/services/scheduleService';
 import { buildProgramColorMap, colorForProgram, type ProgramColor } from '@/lib/scheduling/programColors';
 import {
   AI_SCHEDULE_STORAGE_VERSIONS,
@@ -42,9 +44,9 @@ type GeneratedRow = { localId: string; subjectId: string | null; facultyId: stri
 type OtherProgramBooking = { roomId: string; roomName: string; day: string; startTime: string; endTime: string; mine: boolean; programName: string | null; subjectCode?: string | null; subjectName?: string | null; section?: string | null };
 
 // Other programs' saved classes, redacted to room + time + program name by /api/scheduling/room-occupancy.
-async function loadOtherProgramBookings(): Promise<OtherProgramBooking[]> {
+async function loadOtherProgramBookings(termId: string | null): Promise<OtherProgramBooking[]> {
   try {
-    const response = await fetch('/api/scheduling/room-occupancy', { cache: 'no-store' });
+    const response = await fetch(withTermParam('/api/scheduling/room-occupancy', termId), { cache: 'no-store' });
     if (!response.ok) return [];
     const payload = await response.json();
     const bookings: OtherProgramBooking[] = Array.isArray(payload?.data?.bookings) ? payload.data.bookings : [];
@@ -176,6 +178,9 @@ interface AIScheduleGeneratorProps {
   createdBy: string;
   creatorRole: string;
   onSaved?: () => void | Promise<void>;
+  /** Semester to generate for and save into (null = the active one). */
+  termId?: string | null;
+  termLabel?: string | null;
 }
 
 const makeId = () => typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `generated_${Date.now()}`;
@@ -327,7 +332,13 @@ function ExpandableGeneratorCard({ isMinimized, onExpand, children }: Readonly<{
   return <Card className={isMinimized ? 'cursor-pointer' : undefined} onClick={isMinimized ? onExpand : undefined}>{children}</Card>;
 }
 
-export function AIScheduleGenerator({ faculties, subjects, rooms, sections, createdBy, creatorRole, onSaved }: Readonly<AIScheduleGeneratorProps>) {
+export function AIScheduleGenerator({ faculties, subjects, rooms, sections, createdBy, creatorRole, onSaved, termId = null, termLabel = null }: Readonly<AIScheduleGeneratorProps>) {
+  // The preview and last generation are kept per semester, so one semester's preview is never
+  // restored (and saved) into another. Selections are shared across semesters.
+  const termStorageId = createdBy && termId ? `${createdBy}:term-${termId}` : createdBy;
+  // The semester the current preview was generated for (returned by ai-generate); saving sends it
+  // back so a rollover in between is refused instead of saving into the wrong semester.
+  const [generatedTermId, setGeneratedTermId] = useState<string | null>(null);
   const [rows, setRows] = useState<GeneratedRow[]>([]);
   const [savedRows, setSavedRows] = useState<GeneratedRow[]>([]);
   const [unplaced, setUnplaced] = useState<Array<{ code: string; name: string; reason: string; section?: string; facultyId?: string; suggestion?: string }>>([]);
@@ -379,10 +390,10 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       setActiveFacultyId(restored.activeFacultyId);
       if (restored.dropped > 0) toast({ title: 'Saved selections updated', description: `${restored.dropped} saved selection${restored.dropped === 1 ? ' is' : 's are'} no longer available and ${restored.dropped === 1 ? 'was' : 'were'} removed.`, type: 'info' });
     }
-    setLastGeneration(parseLastGeneration(readStored('lastGeneration', createdBy)));
+    setLastGeneration(parseLastGeneration(readStored('lastGeneration', termStorageId)));
     // The preview restores on its own, even if "Needs attention" was dismissed.
     const facultyIds = new Set(faculties.map((faculty) => String(faculty.id)));
-    const preview = restorePreview(readStored('preview', createdBy), facultyIds);
+    const preview = restorePreview(readStored('preview', termStorageId), facultyIds);
     if (preview) {
       setRecommendations(preview.recommendations.map((recommendation) => ({ ...recommendation, unplaced: [] }) as unknown as Recommendation));
       setActiveRecommendationId(preview.recommendations[0].id);
@@ -391,7 +402,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       setGenerationMessage(`Showing the preview from the generation on ${new Date(preview.generatedAt).toLocaleString()}. It is not saved and may be out of date. Generate again to see current results.`);
     }
     setRestoredUserId(createdBy);
-  }, [createdBy, restoredUserId, faculties, subjects, sections]);
+  }, [createdBy, restoredUserId, faculties, subjects, sections, termStorageId]);
 
   // Persist the working selections per user once restore has happened.
   useEffect(() => {
@@ -402,7 +413,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   // Room waiting list: classes that could not get a room because every suitable room was full.
   const loadWaitlist = async () => {
     try {
-      const response = await fetch('/api/scheduling/waitlist', { cache: 'no-store' });
+      const response = await fetch(withTermParam('/api/scheduling/waitlist', termId), { cache: 'no-store' });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || 'Could not load the waiting list.');
       setWaitlist(parseWaitlistEntries(body.data));
@@ -472,7 +483,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   // Hides only the "Needs attention" list. The preview and the picks are left alone.
   const dismissLastGeneration = () => {
     setLastGeneration(null);
-    writeStored('lastGeneration', createdBy, null);
+    writeStored('lastGeneration', termStorageId, null);
   };
 
   // Clears only the read-only preview. "Needs attention" and the picks are left alone.
@@ -481,7 +492,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     setActiveRecommendationId(null);
     setPreviewOnly(false);
     setGenerationMessage('');
-    writeStored('preview', createdBy, null);
+    writeStored('preview', termStorageId, null);
   };
 
   // Hide entries that have since been scheduled (e.g. placed manually) or whose faculty left meta.
@@ -499,8 +510,8 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     const loadRoomSchedules = async () => {
       try {
         const [schedules, otherProgramBookings] = await Promise.all([
-          scheduleService.getSchedules(undefined, createdBy ? { id: createdBy, role: creatorRole } : undefined),
-          loadOtherProgramBookings(),
+          scheduleService.getSchedules(undefined, createdBy ? { id: createdBy, role: creatorRole } : undefined, termId),
+          loadOtherProgramBookings(termId),
         ]);
         if (cancelled) return;
         const ownRows: GeneratedRow[] = schedules.filter((schedule) => schedule.status !== 'rejected').map((schedule) => ({
@@ -533,7 +544,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
 
     void loadRoomSchedules();
     return () => { cancelled = true; };
-  }, [createdBy, creatorRole, roomScheduleRefresh]);
+  }, [createdBy, creatorRole, roomScheduleRefresh, termId]);
 
   useEffect(() => {
     if (!activeFacultyId) {
@@ -706,9 +717,12 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           assignments,
+          termId,
         }),
       });
       const data = await response.json();
+      if (response.status === 409 && data?.code === 'SEMESTER_CHANGED') throw new SemesterChangedError(data.error);
+      setGeneratedTermId(typeof data?.termId === 'string' ? data.termId : termId);
       const withOnline = (list: Recommendation[]): Recommendation[] => list.map((recommendation) => ({
         ...recommendation,
         generated: recommendation.generated.filter((row) => isPhysicalRoom(row.roomName)),
@@ -730,9 +744,9 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
           items: failedItems,
         };
         setLastGeneration(nextLastGeneration);
-        writeStored('lastGeneration', createdBy, nextLastGeneration);
+        writeStored('lastGeneration', termStorageId, nextLastGeneration);
         // Separate key: if the preview is too large for the quota, "Needs attention" still persists.
-        writeStored('preview', createdBy, previewRecommendations.length > 0 ? toStoredPreview(nextLastGeneration.generatedAt, previewRecommendations) : null);
+        writeStored('preview', termStorageId, previewRecommendations.length > 0 ? toStoredPreview(nextLastGeneration.generatedAt, previewRecommendations) : null);
         // Selections (selectedFacultyIds, subjectsByFaculty, activeFacultyId) are intentionally untouched.
         setRecommendations(previewRecommendations);
         setActiveRecommendationId(best?.id || null);
@@ -758,7 +772,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       if (!response.ok) throw new Error(data.error || 'Could not generate schedule.');
       const nextRecommendations = withOnline(data.recommendations || []);
       // A complete run supersedes the stored 422 preview. "Needs attention" stays until dismissed.
-      writeStored('preview', createdBy, null);
+      writeStored('preview', termStorageId, null);
       setPreviewOnly(false);
       setRecommendations(nextRecommendations);
       setActiveRecommendationId(nextRecommendations[0]?.id || null);
@@ -852,7 +866,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       let subjectId = row.subjectId;
       if (!subjectId) subjectId = (await scheduleService.createSubject({ code: row.code.trim(), name: row.name.trim() })).data?.id;
       if (!subjectId) throw new Error('Could not resolve subject.');
-      const result = await scheduleService.createSchedule({ facultyId: row.facultyId, subjectId, roomId: room.id, section: row.section.trim(), day: row.day, startTime: row.startTime, endTime: row.endTime, units: row.units === '' ? undefined : Number(row.units), lectureContactHours: row.lectureContactHours === '' ? undefined : Number(row.lectureContactHours), labContactHours: row.labContactHours === '' ? undefined : Number(row.labContactHours), classSize: row.classSize === '' ? undefined : Number(row.classSize), loadType: row.loadType, createdBy: createdBy || creatorRole, creatorRole });
+      const result = await scheduleService.createSchedule({ facultyId: row.facultyId, subjectId, roomId: room.id, section: row.section.trim(), day: row.day, startTime: row.startTime, endTime: row.endTime, units: row.units === '' ? undefined : Number(row.units), lectureContactHours: row.lectureContactHours === '' ? undefined : Number(row.lectureContactHours), labContactHours: row.labContactHours === '' ? undefined : Number(row.labContactHours), classSize: row.classSize === '' ? undefined : Number(row.classSize), loadType: row.loadType, createdBy: createdBy || creatorRole, creatorRole, termId: generatedTermId ?? termId });
       if (!result.success) {
         const message = conflictMessage(result.conflict.conflict_type);
         setSuggestions((current) => [...current, ...(result.conflict.suggestions?.suggested_time_slots || []).map((slot) => ({ label: 'Alternative time', value: `${slot.day}, ${slot.start_time}-${slot.end_time}` })), ...(result.conflict.suggestions?.suggested_rooms || []).map((room) => ({ label: 'Alternative room', value: room.name }))]);
@@ -862,6 +876,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
       setRows((current) => current.map((item) => item.localId === row.localId ? { ...item, status: 'saved' } : item));
       return true;
     } catch (error) {
+      if (error instanceof SemesterChangedError) throw error;
       setRows((current) => current.map((item) => item.localId === row.localId ? { ...item, status: 'error', statusMessage: error instanceof Error ? error.message : 'Could not save this row.' } : item));
       return false;
     }
@@ -884,7 +899,14 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
     setFinalizationOpen(false);
     setSaving(true);
     let savedCount = 0;
-    for (const row of rows) if (await saveRow(row)) savedCount += 1;
+    try {
+      for (const row of rows) if (await saveRow(row)) savedCount += 1;
+    } catch (error) {
+      if (!(error instanceof SemesterChangedError)) throw error;
+      // The semester was archived (rolled over) since generation: stop, nothing more is saved.
+      setRows((current) => current.map((item) => item.status === 'saving' ? { ...item, status: 'error', statusMessage: error.message } : item));
+      toast({ title: 'Semester changed', description: `${error.message}${savedCount > 0 ? ` ${savedCount} class${savedCount === 1 ? ' was' : 'es were'} saved before the change.` : ''}`, type: 'error' });
+    }
     setRows((current) => current.filter((row) => row.status !== 'saved'));
     setSaving(false);
     if (savedCount > 0) {
@@ -896,6 +918,7 @@ export function AIScheduleGenerator({ faculties, subjects, rooms, sections, crea
   };
 
   return <><ExpandableGeneratorCard isMinimized={isMinimized} onExpand={() => setIsMinimized(false)}><CardHeader className="flex cursor-pointer flex-row items-center justify-between gap-3" onClick={toggleMinimized}><CardTitle>Automatic Schedule Generator</CardTitle><Button type="button" size="icon-sm" variant="ghost" onClick={toggleMinimized} aria-label={isMinimized ? 'Restore automatic schedule generator' : 'Minimize automatic schedule generator'} title={isMinimized ? 'Restore automatic schedule generator' : 'Minimize automatic schedule generator'}>{isMinimized ? <ChevronDown /> : <ChevronUp />}</Button></CardHeader>{!isMinimized && <CardContent className="space-y-5">
+    {termLabel && <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">Generating for <strong>{termLabel}</strong>. Classes are checked against this semester only and saved into it.</p>}
     <p className="text-sm text-slate-500">Select the faculty members and assign their subjects and sections. The AI will distribute classes across all available rooms, schedule part-time faculty first, and reserve computer laboratories for computer-dependent subjects.</p>
     <div className="space-y-2">
       <div className="text-sm font-medium text-slate-700">1. Faculty members</div>

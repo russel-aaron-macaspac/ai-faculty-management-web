@@ -9,6 +9,8 @@ import { scheduleService } from '@/services/scheduleService';
 import { Schedule } from '@/types/schedule';
 import { getScheduleStatusClasses, getScheduleStatusLabel } from '@/lib/scheduleStatus';
 import { exportScheduleMatrix } from '@/lib/scheduleExport';
+import { useAcademicTerm } from '@/hooks/useAcademicTerm';
+import { TermBadge, TermSelector } from '@/components/TermSelector';
 
 const ROOM_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const ROOM_BOARD_START = 7 * 60;
@@ -78,25 +80,37 @@ function RoomScheduleBoard({ schedules }: Readonly<{ schedules: Schedule[] }>) {
 }
 
 function RoomSchedulesContent() {
+  const academicTerm = useAcademicTerm();
+  const termId = academicTerm.selectedTermId;
+  const termLabel = academicTerm.selectedTerm?.label;
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (academicTerm.loading) return;
     const rawUser = localStorage.getItem('user');
     const user = rawUser ? (JSON.parse(rawUser) as LocalUser) : null;
+    let cancelled = false;
     const loadSchedules = async () => {
+      setLoading(true);
+      setError('');
       try {
         const actor = user ? { id: String(user.id), role: user.role } : undefined;
-        setSchedules(await scheduleService.getSchedules(undefined, actor));
+        const rows = await scheduleService.getSchedules(undefined, actor, termId);
+        if (!cancelled) setSchedules(rows);
       } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : 'Could not load room schedules.');
+        if (!cancelled) {
+          setSchedules([]);
+          setError(loadError instanceof Error ? loadError.message : 'Could not load room schedules.');
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     void loadSchedules();
-  }, []);
+    return () => { cancelled = true; };
+  }, [termId, academicTerm.loading]);
 
   const roomSchedules = useMemo(
     () => schedules.filter((schedule) => schedule.status !== 'rejected' && !/\b(tba|tbd|online|virtual|remote)\b/i.test(schedule.room?.name || '')),
@@ -108,8 +122,12 @@ function RoomSchedulesContent() {
     <div className="space-y-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#D4A017]">Scheduling</p>
-        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Room Schedules</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl font-semibold tracking-tight text-slate-900">Room Schedules</h1>
+          <TermBadge term={academicTerm.selectedTerm} loading={academicTerm.loading} />
+        </div>
         <p className="text-slate-500">All physical-room schedule matrices.</p>
+        <TermSelector academicTerm={academicTerm} className="mt-3" />
       </div>
       <Card>
         <CardHeader>
@@ -139,6 +157,7 @@ function RoomSchedulesContent() {
                           exportScheduleMatrix(roomRows, {
                             filename: `${roomName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'room'}-schedule-matrix.xls`,
                             title: `${roomName} Schedule Matrix`,
+                            subtitle: termLabel ? `Class Schedule | ${termLabel}` : undefined,
                           });
                         }}
                       >

@@ -20,6 +20,8 @@ import { isFacultyLikeRole } from '@/lib/roleConfig';
 import { toast } from '@/lib/toast';
 import { getScheduleStatusClasses, getScheduleStatusLabel } from '@/lib/scheduleStatus';
 import { exportScheduleMatrix } from '@/lib/scheduleExport';
+import { useAcademicTerm } from '@/hooks/useAcademicTerm';
+import { TermBadge, TermSelector } from '@/components/TermSelector';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -63,7 +65,10 @@ export default function SchedulesPage() {
 }
 
 function SchedulesContent() {
+  const academicTerm = useAcademicTerm();
+  const termId = academicTerm.selectedTermId;
   const [user, setUser] = useState<LocalUser | null>(null);
+  const [userLoaded, setUserLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
@@ -80,13 +85,11 @@ function SchedulesContent() {
     const raw = localStorage.getItem('user');
     const parsed = raw ? (JSON.parse(raw) as LocalUser) : null;
     setUser(parsed);
+    setUserLoaded(true);
 
-    const loadData = async () => {
+    // Availability windows are the same in every semester, so they load once.
+    const loadAvailability = async () => {
       try {
-        const actor = parsed ? { id: String(parsed.id), role: parsed.role } : undefined;
-        const scheduleData = await scheduleService.getSchedules(parsed?.id, actor);
-        setSchedules(scheduleData);
-
         if (parsed?.id && (isFacultyLikeRole(parsed.role) || parsed.role === 'dean')) {
           const entries = await scheduleService.getFacultyAvailability(String(parsed.id));
           const mappedEntries = entries.map((entry) => ({ day: entry.day, startTime: entry.startTime, endTime: entry.endTime, deliveryMode: entry.deliveryMode || 'on-campus' }));
@@ -96,13 +99,36 @@ function SchedulesContent() {
           setAvailabilityRows([]);
           setGeneratedAvailabilityRows([]);
         }
-      } finally {
-        setLoading(false);
+      } catch (error) {
+        setAvailabilityError(error instanceof Error ? error.message : 'Could not load availability.');
       }
     };
 
-    void loadData();
+    void loadAvailability();
   }, []);
+
+  // Classes belong to a semester: reload whenever the selected one changes.
+  useEffect(() => {
+    if (!userLoaded || academicTerm.loading) return;
+    let cancelled = false;
+    const loadSchedules = async () => {
+      setLoading(true);
+      try {
+        const actor = user ? { id: String(user.id), role: user.role } : undefined;
+        const scheduleData = await scheduleService.getSchedules(user?.id, actor, termId);
+        if (!cancelled) setSchedules(scheduleData);
+      } catch (error) {
+        if (!cancelled) {
+          setSchedules([]);
+          toast({ title: 'Could not load schedule', description: error instanceof Error ? error.message : 'Please try again.', type: 'error' });
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void loadSchedules();
+    return () => { cancelled = true; };
+  }, [user, userLoaded, termId, academicTerm.loading]);
 
   const visibleSchedules = useMemo(() => {
     if (!user || (!isFacultyLikeRole(user.role) && user.role !== 'dean')) {
@@ -282,8 +308,12 @@ function SchedulesContent() {
     <div className="space-y-6">
       <div className="space-y-2">
         <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#D4A017]">Schedule management</p>
-        <h1 className="text-3xl font-semibold tracking-tight text-slate-900">My Schedule</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl font-semibold tracking-tight text-slate-900">My Schedule</h1>
+          <TermBadge term={academicTerm.selectedTerm} loading={academicTerm.loading} />
+        </div>
         <p className="text-slate-500">Review your assigned classes and manage availability windows.</p>
+        <TermSelector academicTerm={academicTerm} />
       </div>
 
       <Card>
@@ -292,7 +322,7 @@ function SchedulesContent() {
             <CalendarDays className="h-5 w-5 text-[#D4A017]" />
             {isFacultyLikeRole(user?.role) ? 'Faculty Timetable' : 'Schedule Overview'}
           </CardTitle>
-          <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(visibleSchedules, { filename: 'faculty-schedule-matrix.xls', title: 'Faculty Class Schedule' })} disabled={visibleSchedules.length === 0}>
+          <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(visibleSchedules, { filename: 'faculty-schedule-matrix.xls', title: 'Faculty Class Schedule', subtitle: academicTerm.selectedTerm ? `Class Schedule | ${academicTerm.selectedTerm.label}` : undefined })} disabled={visibleSchedules.length === 0}>
             <Download className="mr-2 h-4 w-4" /> Export Matrix
           </Button>
         </CardHeader>

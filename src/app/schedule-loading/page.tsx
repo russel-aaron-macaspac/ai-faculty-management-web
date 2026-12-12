@@ -21,6 +21,9 @@ import { AllProgramsRoomSchedule } from '@/components/AllProgramsRoomSchedule';
 import { getScheduleStatusClasses, getScheduleStatusLabel, isApprovedSchedule } from '@/lib/scheduleStatus';
 import { PopupDialog } from '@/components/ui/popup-dialog';
 import { exportFacultyLoad } from '@/lib/scheduleExport';
+import { useAcademicTerm } from '@/hooks/useAcademicTerm';
+import { TermBadge, TermSelector } from '@/components/TermSelector';
+import { semesterLabel } from '@/lib/academicTermRules';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const APPROVAL_ROLES = new Set(['dean', 'ovpaa', 'registrar', 'hro']);
@@ -186,6 +189,11 @@ function ScheduleLoadingContent() {
   const [remarksPrompt, setRemarksPrompt] = useState<{ scheduleId: string; remarks: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null);
 
+  // The semester this page shows and edits (archived = view only; upcoming = planning ahead).
+  const academicTerm = useAcademicTerm();
+  const termId = academicTerm.selectedTermId;
+  const termReadOnly = academicTerm.isReadOnly;
+
   const canApprove = APPROVAL_ROLES.has(user?.role || '');
   // Mirrors the room-occupancy endpoint's allow-list.
   const canViewAllPrograms = ['program_chair', 'dean', 'admin'].includes(user?.role || '');
@@ -194,7 +202,7 @@ function ScheduleLoadingContent() {
     setLoading(true);
     try {
       const actor = currentUser ? { id: String(currentUser.id), role: currentUser.role } : undefined;
-      const [metaData, scheduleData] = await Promise.all([scheduleService.getMetadata(actor), scheduleService.getSchedules(undefined, actor)]);
+      const [metaData, scheduleData] = await Promise.all([scheduleService.getMetadata(actor), scheduleService.getSchedules(undefined, actor, termId)]);
       setMeta(metaData);
       setSchedules(scheduleData);
 
@@ -222,8 +230,14 @@ function ScheduleLoadingContent() {
     const raw = localStorage.getItem('user');
     const parsed = raw ? (JSON.parse(raw) as LocalUser) : null;
     setUser(parsed);
-    void loadData(parsed);
   }, []);
+
+  // Load once the semester is known, and again whenever another semester is selected.
+  useEffect(() => {
+    if (!user || academicTerm.loading) return;
+    void loadData(user);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, termId, academicTerm.loading]);
 
   useEffect(() => {
     if (!meta.faculties.length) return;
@@ -502,10 +516,10 @@ function ScheduleLoadingContent() {
                           </div>
                           <div className="text-[10px] font-semibold uppercase tracking-wide">{getScheduleStatusLabel(schedule.status)}</div>
                           <div className="mt-auto flex flex-wrap gap-1 pt-1">
-                            <Button type="button" size="sm" variant="outline" className="h-7 bg-white px-2 text-[11px]" onClick={() => openEditScheduleDialog(schedule)} disabled={saving || isApprovedSchedule(schedule.status)}>
+                            <Button type="button" size="sm" variant="outline" className="h-7 bg-white px-2 text-[11px]" onClick={() => openEditScheduleDialog(schedule)} disabled={saving || termReadOnly || isApprovedSchedule(schedule.status)} title={termReadOnly ? 'Archived semester: view only' : undefined}>
                               <Pencil className="mr-1 h-3 w-3" /> Edit
                             </Button>
-                            <Button type="button" size="sm" variant="destructive" className="h-7 px-2 text-[11px]" onClick={() => handleDeleteSchedule(schedule)} disabled={saving || isApprovedSchedule(schedule.status)}>
+                            <Button type="button" size="sm" variant="destructive" className="h-7 px-2 text-[11px]" onClick={() => handleDeleteSchedule(schedule)} disabled={saving || termReadOnly || isApprovedSchedule(schedule.status)} title={termReadOnly ? 'Archived semester: view only' : undefined}>
                               <Trash2 className="mr-1 h-3 w-3" /> Delete
                             </Button>
                           </div>
@@ -640,6 +654,10 @@ function ScheduleLoadingContent() {
                       filename: `${faculty.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'faculty'}-load-schedule.xls`,
                       appointmentStatus: String(facultyMeta?.statusOfAppointment || faculty.statusOfAppointment || 'Not set'),
                       designation: facultyMeta?.role === 'program_chair' ? 'Program Chair' : facultyMeta?.role === 'dean' ? 'Dean' : 'Faculty',
+                      ...(academicTerm.selectedTerm ? {
+                        semester: semesterLabel(academicTerm.selectedTerm.semester),
+                        academicYear: academicTerm.selectedTerm.academicYear,
+                      } : {}),
                     })}>
                       <Download className="mr-1 h-3.5 w-3.5" /> Export Faculty Load
                     </Button>
@@ -823,23 +841,37 @@ function ScheduleLoadingContent() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900">Schedule Loading</h1>
-        <p className="mt-1 text-slate-500">Assign faculty schedules with automatic conflict detection and AI suggestions.</p>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">Schedule Loading</h1>
+          <TermBadge term={academicTerm.selectedTerm} loading={academicTerm.loading} />
+        </div>
+        <p className="text-slate-500">Assign faculty schedules with automatic conflict detection and AI suggestions.</p>
+        <TermSelector academicTerm={academicTerm} />
       </div>
 
       {isFacultyLikeRole(user?.role) && (
         <div className="space-y-6">
-          <AIScheduleGenerator
-            key="ai-batch-generator"
-            faculties={meta.faculties}
-            subjects={meta.subjects}
-            rooms={meta.rooms}
-            sections={meta.sections}
-            createdBy={user?.id || ''}
-            creatorRole={user?.role || ''}
-            onSaved={() => loadData(user)}
-          />
+          {termReadOnly ? (
+            <Card>
+              <CardContent className="py-6 text-sm text-slate-600">
+                The schedule generator and load grid are hidden because {academicTerm.selectedTerm?.label ?? 'this semester'} is archived. Its classes are shown below for reference.
+              </CardContent>
+            </Card>
+          ) : (
+            <AIScheduleGenerator
+              key={`ai-batch-generator-${termId ?? 'active'}`}
+              faculties={meta.faculties}
+              subjects={meta.subjects}
+              rooms={meta.rooms}
+              sections={meta.sections}
+              createdBy={user?.id || ''}
+              creatorRole={user?.role || ''}
+              termId={termId}
+              termLabel={academicTerm.selectedTerm?.label ?? null}
+              onSaved={() => loadData(user)}
+            />
+          )}
 
           <Card className={isFacultyListMinimized ? 'cursor-pointer' : undefined} onClick={isFacultyListMinimized ? () => setIsFacultyListMinimized(false) : undefined}>
             <CardHeader className="flex cursor-pointer flex-row items-center justify-between gap-3" onClick={() => setIsFacultyListMinimized((current) => !current)}>
@@ -904,17 +936,19 @@ function ScheduleLoadingContent() {
           </Card>
 
           <div className="space-y-6">
-            <FacultyLoadGrid
-              key={selectedFacultyId}
-              facultyId={selectedFacultyId}
-              facultyName={selectedFacultyName}
-              rooms={meta.rooms}
-              subjects={meta.subjects}
-              sections={meta.sections}
-              createdBy={user?.id || ''}
-              creatorRole={user?.role || ''}
-              onSaved={() => loadData(user)}
-            />
+            {!termReadOnly && (
+              <FacultyLoadGrid
+                key={`${selectedFacultyId}-${termId ?? 'active'}`}
+                facultyId={selectedFacultyId}
+                facultyName={selectedFacultyName}
+                rooms={meta.rooms}
+                subjects={meta.subjects}
+                sections={meta.sections}
+                createdBy={user?.id || ''}
+                creatorRole={user?.role || ''}
+                onSaved={() => loadData(user)}
+              />
+            )}
 
             <Card className={isOfficialTimeMinimized ? 'cursor-pointer' : undefined} onClick={isOfficialTimeMinimized ? () => setIsOfficialTimeMinimized(false) : undefined}>
               <CardHeader className="cursor-pointer" onClick={() => setIsOfficialTimeMinimized((current) => !current)}>
@@ -955,7 +989,14 @@ function ScheduleLoadingContent() {
                 ) : (
                   pendingApprovals.map((item) => (
                     <TableRow key={item.id}>
-                      <TableCell>{item.facultyName}</TableCell>
+                      <TableCell>
+                        {item.facultyName}
+                        {item.termLabel ? (
+                          <span className={`mt-1 block w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${item.termStatus === 'upcoming' ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+                            {item.termLabel}{item.termStatus === 'upcoming' ? ' (upcoming)' : ''}
+                          </span>
+                        ) : null}
+                      </TableCell>
                       <TableCell>
                         {item.subject?.code} - {item.subject?.name}
                         {item.section ? <span className="ml-2 text-xs text-slate-500">Section {item.section}</span> : null}
@@ -981,7 +1022,7 @@ function ScheduleLoadingContent() {
         </Card>
       )}
 
-      <RoomAvailabilityPanel />
+      <RoomAvailabilityPanel termId={termId} />
 
       <Card className={isMasterScheduleMinimized ? 'cursor-pointer' : undefined} onClick={isMasterScheduleMinimized ? () => setIsMasterScheduleMinimized(false) : undefined}>
         <CardHeader className="cursor-pointer" onClick={() => setIsMasterScheduleMinimized((current) => !current)}>
@@ -1010,7 +1051,7 @@ function ScheduleLoadingContent() {
             <span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-rose-700/40 bg-rose-200" /> Rejected</span>
           </div>}
         </CardHeader>
-        {!isMasterScheduleMinimized && <CardContent>{masterView === 'all' && canViewAllPrograms ? <AllProgramsRoomSchedule refreshKey={schedules} /> : masterScheduleContent}</CardContent>}
+        {!isMasterScheduleMinimized && <CardContent>{masterView === 'all' && canViewAllPrograms ? <AllProgramsRoomSchedule refreshKey={schedules} termId={termId} /> : masterScheduleContent}</CardContent>}
       </Card>
 
       <Dialog

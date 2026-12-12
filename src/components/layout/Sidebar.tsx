@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -19,6 +20,7 @@ import {
   LockIcon,
   PanelLeftClose,
   PanelLeftOpen,
+  CalendarRange,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { User } from '@/types/user';
@@ -26,6 +28,7 @@ import type { ClearanceNotificationState } from '@/hooks/useClearanceNotificatio
 import { authService } from '@/services/authService';
 import { getRoleDisplayName, isApprovalOfficer, getApprovalOfficerConfig, isFacultyLikeRole } from '@/lib/roleConfig';
 import { Badge } from '@/components/ui/badge';
+import { getSelectedTermId, subscribeToTermSelection, withTermParam } from '@/lib/termSelection';
 import type { ClearanceNotification } from '@/types/clearance';
 
 interface SidebarProps {
@@ -69,10 +72,19 @@ const SCHEDULE_NOTIFICATION_TYPES: ClearanceNotification['type'][] = [
   'schedule_anomaly',
 ];
 
+const TERM_SCOPED_PATHS = new Set(['/schedule-loading', '/schedules', '/room-schedules', '/section-matrix']);
+
 export function Sidebar({ user, notificationState, collapsed = false, onToggle }: Readonly<SidebarProps>) {
   const pathname = usePathname();
   const router = useRouter();
   const { notifications } = notificationState;
+  // Scheduling links carry the semester picked on any scheduling page, so it stays selected
+  // across pages. Read after mount (sessionStorage/URL aren't available during SSR).
+  const [selectedTermId, setSelectedTermIdState] = useState<string | null>(null);
+  useEffect(() => {
+    setSelectedTermIdState(getSelectedTermId());
+    return subscribeToTermSelection(setSelectedTermIdState);
+  }, [pathname]);
 
   // Admin Links
   const adminLinks = [
@@ -80,6 +92,7 @@ export function Sidebar({ user, notificationState, collapsed = false, onToggle }
     { href: '/dashboard/admin/accounts', label: 'Accounts & Approvals', icon: UserPlus },
     { href: '/dashboard/admin/subjects', label: 'Subject Management', icon: BookOpen },
     { href: '/dashboard/admin/rooms', label: 'Room Management', icon: DoorOpen },
+    { href: '/dashboard/admin/academic-terms', label: 'Academic Terms', icon: CalendarRange },
     { href: '/faculty', label: 'Faculty Management', icon: Users },
     { href: '/clearance', label: 'Requirements Management', icon: FileCheck2 },
     { href: '/reports', label: 'Reports', icon: BarChart3 },
@@ -192,7 +205,7 @@ export function Sidebar({ user, notificationState, collapsed = false, onToggle }
     return (
       <Link
         key={`${link.href}-${link.label}-${index}`}
-        href={link.href}
+        href={TERM_SCOPED_PATHS.has(link.href) ? withTermParam(link.href, selectedTermId) : link.href}
         aria-current={isActive ? 'page' : undefined}
         title={collapsed ? link.label : undefined}
         className={cn(

@@ -8,6 +8,7 @@ import { ChevronDown, ChevronUp, Loader2, RefreshCw } from 'lucide-react';
 import { programLabel, RoomWeekBoard } from '@/components/AllProgramsRoomSchedule';
 import { buildProgramColorMap, colorForProgram, OWN_PROGRAM_COLOR } from '@/lib/scheduling/programColors';
 import type { OccupancyBooking, OccupancyRoom } from '@/lib/scheduling/roomOccupancy';
+import { withTermParam } from '@/lib/termSelection';
 
 const EQUIPMENT_OPTIONS = [
   { value: 'all', label: 'All equipment' },
@@ -16,7 +17,7 @@ const EQUIPMENT_OPTIONS = [
   { value: 'none', label: 'No special equipment' },
 ];
 
-export function RoomAvailabilityPanel() {
+export function RoomAvailabilityPanel({ termId }: Readonly<{ termId?: string | null }> = {}) {
   const [isMinimized, setIsMinimized] = useState(true);
   const [rooms, setRooms] = useState<OccupancyRoom[]>([]);
   const [bookings, setBookings] = useState<OccupancyBooking[]>([]);
@@ -31,7 +32,7 @@ export function RoomAvailabilityPanel() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/scheduling/room-occupancy', { cache: 'no-store' });
+      const res = await fetch(withTermParam('/api/scheduling/room-occupancy', termId ?? null), { cache: 'no-store' });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || 'Could not load room availability.');
       setRooms(Array.isArray(json?.data?.rooms) ? json.data.rooms : []);
@@ -42,7 +43,14 @@ export function RoomAvailabilityPanel() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [termId]);
+
+  // A different semester means different bookings: drop what was loaded.
+  useEffect(() => {
+    setLoaded(false);
+    setRooms([]);
+    setBookings([]);
+  }, [termId]);
 
   useEffect(() => {
     if (!isMinimized && !loaded && !loading) void load();

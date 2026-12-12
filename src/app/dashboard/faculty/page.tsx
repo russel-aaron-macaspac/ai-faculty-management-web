@@ -55,7 +55,8 @@ function FacultyDashboardContent() {
       const stored = localStorage.getItem('user');
       const currentUser = stored ? (JSON.parse(stored) as User) : null;
       const actor = currentUser ? { id: String(currentUser.id), role: currentUser.role } : undefined;
-      const data = await scheduleService.getSchedules(undefined, actor);
+      // Dashboards always show the active semester, not the one picked on a scheduling page.
+      const data = await scheduleService.getSchedules(undefined, actor, null);
       setSchedules(data);
     };
 

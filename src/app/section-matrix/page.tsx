@@ -14,6 +14,9 @@ import { getScheduleStatusClasses, getScheduleStatusLabel } from '@/lib/schedule
 import { exportScheduleMatrix } from '@/lib/scheduleExport';
 import { getProgramForDepartment } from '@/lib/programCodes';
 import { AllProgramsRoomSchedule } from '@/components/AllProgramsRoomSchedule';
+import { useAcademicTerm } from '@/hooks/useAcademicTerm';
+import { TermBadge, TermSelector } from '@/components/TermSelector';
+import { semesterLabel } from '@/lib/academicTermRules';
 
 const DAY_ABBREVIATIONS: Record<string, string> = {
   Monday: 'M',
@@ -24,7 +27,6 @@ const DAY_ABBREVIATIONS: Record<string, string> = {
   Saturday: 'S',
   Sunday: 'Su',
 };
-const SEMESTER = '1st Semester';
 const ROOM_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const ROOM_BOARD_START = 7 * 60;
 const ROOM_BOARD_END = 21 * 60;
@@ -104,10 +106,15 @@ function RoomScheduleBoard({ schedules }: Readonly<{ schedules: Schedule[] }>) {
 }
 
 function SectionMatrixContent() {
+  const academicTerm = useAcademicTerm();
+  const termId = academicTerm.selectedTermId;
+  const selectedTerm = academicTerm.selectedTerm;
+  const schoolYear = selectedTerm?.academicYear ?? '';
+  const semester = selectedTerm ? semesterLabel(selectedTerm.semester) : '';
+  const termSubtitle = selectedTerm ? `Class Schedule | ${selectedTerm.label}` : undefined;
   const [user, setUser] = useState<LocalUser | null>(null);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [selectedSection, setSelectedSection] = useState('');
-  const [schoolYear, setSchoolYear] = useState('2025-2026');
   const [course, setCourse] = useState('');
   const [yearLevel, setYearLevel] = useState('');
   const [loading, setLoading] = useState(true);
@@ -115,23 +122,32 @@ function SectionMatrixContent() {
   const [roomView, setRoomView] = useState<'program' | 'all'>('program');
 
   useEffect(() => {
+    if (academicTerm.loading) return;
     const rawUser = localStorage.getItem('user');
     const parsedUser = rawUser ? (JSON.parse(rawUser) as LocalUser) : null;
     setUser(parsedUser);
+    let cancelled = false;
 
     const loadSchedules = async () => {
+      setLoading(true);
+      setError('');
       try {
         const actor = parsedUser ? { id: String(parsedUser.id), role: parsedUser.role } : undefined;
-        setSchedules(await scheduleService.getSchedules(undefined, actor));
+        const rows = await scheduleService.getSchedules(undefined, actor, termId);
+        if (!cancelled) setSchedules(rows);
       } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : 'Could not load saved subjects.');
+        if (!cancelled) {
+          setSchedules([]);
+          setError(loadError instanceof Error ? loadError.message : 'Could not load saved subjects.');
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     void loadSchedules();
-  }, []);
+    return () => { cancelled = true; };
+  }, [termId, academicTerm.loading]);
 
   const sections = useMemo(
     () => Array.from(new Set(schedules.map((schedule) => schedule.section?.trim()).filter(Boolean))).sort((left, right) => String(left).localeCompare(String(right))),
@@ -139,7 +155,8 @@ function SectionMatrixContent() {
   );
 
   useEffect(() => {
-    if (!selectedSection && sections.length > 0) {
+    // A different semester can have different sections: fall back to the first one.
+    if (sections.length > 0 && !sections.includes(selectedSection)) {
       setSelectedSection(String(sections[0]));
     }
   }, [sections, selectedSection]);
@@ -209,14 +226,18 @@ function SectionMatrixContent() {
       <div className="flex flex-wrap items-end justify-between gap-4 print:hidden">
         <div className="space-y-2">
           <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#D4A017]">Scheduling</p>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-900">
-            Section Schedule
-          </h1>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight text-slate-900">
+              Section Schedule
+            </h1>
+            <TermBadge term={selectedTerm} loading={academicTerm.loading} />
+          </div>
           <p className="text-slate-500">
             Compiled subjects and class meetings from saved schedules.
           </p>
+          <TermSelector academicTerm={academicTerm} />
         </div>
-        <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(sectionSchedules, { filename: `section-${selectedSection || 'schedule'}-matrix.xls`, section: selectedSection || 'All Sections', ...(program ? { title: program.title } : {}) })} disabled={matrixRows.length === 0}>
+        <Button type="button" variant="outline" onClick={() => exportScheduleMatrix(sectionSchedules, { filename: `section-${selectedSection || 'schedule'}-matrix.xls`, section: selectedSection || 'All Sections', subtitle: termSubtitle, ...(program ? { title: program.title } : {}) })} disabled={matrixRows.length === 0}>
           Export Matrix
         </Button>
       </div>
@@ -240,7 +261,7 @@ function SectionMatrixContent() {
             </label>
             <label className="text-sm font-medium text-slate-700">
               <span className="block">Semester</span>
-              <input className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-3 text-sm font-normal text-slate-700" value={SEMESTER} readOnly aria-label="Semester" />
+              <input className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-slate-50 px-3 text-sm font-normal text-slate-700" value={semester} readOnly aria-label="Semester" />
             </label>
             <label className="text-sm font-medium text-slate-700">
               <span className="block">Section</span>
@@ -266,7 +287,7 @@ function SectionMatrixContent() {
               <span><strong>School Year:</strong> {schoolYear}</span>
               <span><strong>Course:</strong> {course || '-'}</span>
               <span><strong>Year Level:</strong> {yearLevel || '-'}</span>
-              <span><strong>Semester:</strong> {SEMESTER}</span>
+              <span><strong>Semester:</strong> {semester}</span>
               <span><strong>Section:</strong> {selectedSection || '-'}</span>
             </div>
           </div>
@@ -331,7 +352,7 @@ function SectionMatrixContent() {
         </CardHeader>
         <CardContent className="print:p-0">
           {roomView === 'all' && user?.role === 'program_chair' ? (
-            <AllProgramsRoomSchedule refreshKey={schedules} />
+            <AllProgramsRoomSchedule refreshKey={schedules} termId={termId} />
           ) : loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-slate-500">
               <Loader2 className="h-5 w-5 animate-spin" /> Loading saved room schedules...
@@ -356,6 +377,7 @@ function SectionMatrixContent() {
                         onClick={() => exportScheduleMatrix(roomRows, {
                           filename: `${roomName.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'room'}-schedule-matrix.xls`,
                           title: `${roomName} Schedule Matrix`,
+                          subtitle: termSubtitle,
                         })}
                       >
                         <Download className="mr-1 h-3.5 w-3.5" /> Export
