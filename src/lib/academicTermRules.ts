@@ -100,3 +100,12 @@ export function isOlderThanLatestArchived(target: AcademicTermLike, terms: reado
     .sort((left, right) => String(right.archivedAt).localeCompare(String(left.archivedAt)))[0];
   return Boolean(latest) && compareTerms(target, latest) < 0;
 }
+
+/**
+ * Value of ACADEMIC_TERM_NOTIFICATIONS: "off" (any case, surrounding spaces ignored) skips the
+ * "new active semester" announcement on rollover / Make active. Unset or anything else keeps it on.
+ * The audit entry is recorded either way.
+ */
+export function termNotificationsEnabled(setting: string | undefined | null): boolean {
+  return String(setting ?? "").trim().toLowerCase() !== "off";
+}

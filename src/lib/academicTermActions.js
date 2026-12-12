@@ -3,6 +3,7 @@
 import { recordAuditEvent } from "@/lib/auditLog";
 import { notifyAllUsers } from "@/lib/notifications";
 import { getActiveTerm, getTermById, termDbErrorResponse } from "@/lib/academicTerms";
+import { termNotificationsEnabled } from "@/lib/academicTermRules";
 
 const TERM_ANNOUNCEMENT_ROLES = ["admin", "program_chair", "dean", "registrar"];
 
@@ -58,13 +59,18 @@ export async function activateTerm(supabase, actor, { targetTermId, expectedCurr
       target: activeTerm?.label ?? `Term #${targetTermId}`,
       details: `${activeTerm?.label ?? `Term #${targetTermId}`} is now the active semester.${previousText}`,
     });
-    await notifyAllUsers(supabase, {
-      title: "New active semester",
-      message: `${activeTerm?.label ?? "A new semester"} is now the active semester.${previousTerm?.status === "archived" ? ` ${previousTerm.label} is archived and read-only.` : ""}`,
-      type: "schedule_updated",
-      // Scheduling staff only: notifyAllUsers also emails every recipient.
-      recipientRoles: TERM_ANNOUNCEMENT_ROLES,
-    });
+    // ACADEMIC_TERM_NOTIFICATIONS=off skips the announcement (see README); the audit entry above stays.
+    if (termNotificationsEnabled(process.env.ACADEMIC_TERM_NOTIFICATIONS)) {
+      await notifyAllUsers(supabase, {
+        title: "New active semester",
+        message: `${activeTerm?.label ?? "A new semester"} is now the active semester.${previousTerm?.status === "archived" ? ` ${previousTerm.label} is archived and read-only.` : ""}`,
+        type: "schedule_updated",
+        // Scheduling staff only: notifyAllUsers also emails every recipient.
+        recipientRoles: TERM_ANNOUNCEMENT_ROLES,
+      });
+    } else {
+      console.info("[ACADEMIC TERMS] ACADEMIC_TERM_NOTIFICATIONS=off: skipped the new-active-semester announcement");
+    }
   }
 
   return { activeTerm, previousTerm, changed };

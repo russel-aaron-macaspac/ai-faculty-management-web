@@ -9,6 +9,7 @@ import {
   isValidAcademicYear,
   suggestNextTerm,
   termLabelMatches,
+  termNotificationsEnabled,
   type AcademicTermLike,
 } from "./academicTermRules.ts";
 
@@ -83,4 +84,14 @@ test("reactivating a term older than the latest archived one needs extra confirm
   assert.equal(isOlderThanLatestArchived({ id: 4, academicYear: "2026-2027", semester: "2nd", status: "upcoming" }, terms), false);
   // Nothing archived yet.
   assert.equal(isOlderThanLatestArchived(terms[0], [{ ...terms[2] }]), false);
+});
+
+test("ACADEMIC_TERM_NOTIFICATIONS=off disables the announcement; anything else keeps it on", () => {
+  assert.equal(termNotificationsEnabled("off"), false);
+  assert.equal(termNotificationsEnabled(" OFF "), false);
+  assert.equal(termNotificationsEnabled(undefined), true);
+  assert.equal(termNotificationsEnabled(null), true);
+  assert.equal(termNotificationsEnabled(""), true);
+  assert.equal(termNotificationsEnabled("on"), true);
+  assert.equal(termNotificationsEnabled("false"), true);
 });

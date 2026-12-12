@@ -20,6 +20,18 @@ EMAIL_FROM=Faculty Management <your-account@gmail.com>
 ```
 
 Enable 2-Step Verification on the Gmail account, then create the App Password under Google Account security settings. Do not use the normal Gmail password. Email content uses the notification title and message, so status changes, notes, and schedule updates describe the actual update. If the SMTP settings are missing, in-app notifications continue to work and email delivery remains disabled.
+
+## Academic terms (semester rollover)
+
+Admins manage semesters under **Academic Terms** (`/dashboard/admin/academic-terms`): plan an upcoming semester, roll over (the active semester is archived and becomes read-only), or undo a rollover with **Make active** → "Back to upcoming".
+
+Rolling over or making a semester active announces the new active semester to admins, program chairs, deans and registrars, in-app and by email. To switch that announcement off (for example while testing on production):
+
+```env
+ACADEMIC_TERM_NOTIFICATIONS=off
+```
+
+Any other value, or leaving it unset, keeps the announcement on. The audit log entry is recorded either way. Restart the server after changing it.
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
 ## Getting Started
