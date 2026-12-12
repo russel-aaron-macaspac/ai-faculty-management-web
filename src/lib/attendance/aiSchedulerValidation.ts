@@ -323,7 +323,10 @@ export async function getTodaySchedule(
       : null;
 
   // Attendance follows the active semester only (archived and upcoming classes don't count).
+  // Fails closed: getActiveTermId() throws if the lookup fails, so the scan errors out instead of
+  // matching classes from every semester. With no active semester nobody has classes.
   const activeTermId = await getActiveTermId(supabase);
+  if (!activeTermId) return null;
 
   let modernQuery = supabase
     .from('schedules')
@@ -344,9 +347,8 @@ export async function getTodaySchedule(
     )
     .eq('day', dayName)
     .neq('status', 'rejected')
+    .eq('term_id', activeTermId)
     .order('start_time', { ascending: true });
-
-  if (activeTermId) modernQuery = modernQuery.eq('term_id', activeTermId);
 
   if (facultyUuid) {
     modernQuery = modernQuery.or(`faculty_id.eq.${userId},faculty_id_uuid.eq.${facultyUuid}`);
@@ -376,9 +378,8 @@ export async function getTodaySchedule(
       `
       )
       .eq('day', dayName)
+      .eq('term_id', activeTermId)
       .order('start_time', { ascending: true });
-
-    if (activeTermId) fallbackModernQuery = fallbackModernQuery.eq('term_id', activeTermId);
 
     if (facultyUuid) {
       fallbackModernQuery = fallbackModernQuery.or(`faculty_id.eq.${userId},faculty_id_uuid.eq.${facultyUuid}`);
@@ -421,7 +422,8 @@ export async function getTodaySchedule(
     `
     )
     .eq('user_id', userId)
-    .eq('day_of_week', dayName);
+    .eq('day_of_week', dayName)
+    .eq('term_id', activeTermId);
 
   if (!legacyResponse.error && legacyResponse.data) {
     const schedules = legacyResponse.data.map((row: any) => {

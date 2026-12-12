@@ -62,13 +62,27 @@ export async function getActiveTerm(supabase) {
   return toTerm(data);
 }
 
-/** Active term id, or null if there is none or it cannot be loaded (callers then skip the term filter). */
+/** Thrown by getActiveTermId() when the active term cannot be loaded. */
+export class ActiveTermUnavailableError extends Error {
+  constructor(cause) {
+    super(`Could not load the active semester (${describeError(cause)})`);
+    this.name = "ActiveTermUnavailableError";
+    this.code = "ACTIVE_TERM_UNAVAILABLE";
+    this.cause = cause;
+  }
+}
+
+/**
+ * Active term id, or null when no term is active (then nobody has classes: callers return nothing).
+ * Fails closed: if the lookup itself fails it logs and throws ActiveTermUnavailableError. Callers
+ * must never fall back to reading every semester.
+ */
 export async function getActiveTermId(supabase) {
   try {
     return (await getActiveTerm(supabase))?.id ?? null;
   } catch (error) {
     console.error(`[ACADEMIC TERMS] Could not load the active term: ${describeError(error)}`);
-    return null;
+    throw new ActiveTermUnavailableError(error);
   }
 }
 

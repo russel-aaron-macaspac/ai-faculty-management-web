@@ -173,17 +173,29 @@ export async function GET(request) {
         });
       }
 
-      // Check for schedule conflicts for this user
+      // Schedule conflicts look at the active semester only (classes in other terms never
+      // overlap in practice). Fail closed: if the active semester can't be loaded, answer with an
+      // error rather than checking every semester. getActiveTermId() logs the cause.
+      let activeTermId;
       try {
-        // Only the active semester: classes in other terms never overlap in practice.
-        const activeTermId = await getActiveTermId(supabase);
-        let userSchedulesQuery = supabase
-          .from('schedules')
-          .select('id, day, start_time, end_time, room_id, status')
-          .eq('faculty_id', userId)
-          .neq('status', 'rejected');
-        if (activeTermId) userSchedulesQuery = userSchedulesQuery.eq('term_id', activeTermId);
-        const { data: userSchedules, error: schedErr } = await userSchedulesQuery;
+        activeTermId = await getActiveTermId(supabase);
+      } catch {
+        return NextResponse.json(
+          { error: 'Could not load the active semester, so insights are unavailable. Try again shortly.', code: 'ACTIVE_TERM_UNAVAILABLE' },
+          { status: 503 },
+        );
+      }
+
+      // Check for schedule conflicts for this user (none to check when no semester is active).
+      try {
+        const { data: userSchedules, error: schedErr } = activeTermId
+          ? await supabase
+            .from('schedules')
+            .select('id, day, start_time, end_time, room_id, status')
+            .eq('faculty_id', userId)
+            .eq('term_id', activeTermId)
+            .neq('status', 'rejected')
+          : { data: [], error: null };
 
         if (!schedErr && Array.isArray(userSchedules)) {
           // detect overlaps within user's schedules
