@@ -122,6 +122,22 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: "You can only delete subjects in your department" }, { status: 403 });
     }
 
+    const { data: curriculumLinks, error: curriculumLinkError } = await supabase
+      .from("program_curriculum_subjects")
+      .select("curriculum_id")
+      .eq("subject_id", id)
+      .limit(1);
+    if (curriculumLinkError) {
+      console.error("[SUBJECTS DELETE CURRICULUM LOOKUP ERROR]", curriculumLinkError);
+      return NextResponse.json({ error: "Failed to verify curriculum references" }, { status: 500 });
+    }
+    if (curriculumLinks?.length) {
+      return NextResponse.json(
+        { error: "This subject is part of a saved program curriculum, so it can't be deleted." },
+        { status: 409 }
+      );
+    }
+
     if (!actor.isAdmin) {
       const { data: linkedSchedules, error: linkedScheduleError } = await supabase
         .from("schedules")

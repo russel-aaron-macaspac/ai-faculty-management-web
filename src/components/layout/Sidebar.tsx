@@ -151,6 +151,10 @@ export function Sidebar({ user, notificationState, collapsed = false, onToggle }
   }
 
   if (user?.role === 'program_chair') {
+    links.push({ href: '/dashboard/program-chair/curriculum', label: 'Curriculum Management', icon: BookOpen });
+  }
+
+  if (user?.role === 'program_chair') {
     links.push({ href: '/sections/manage', label: 'Manage Sections', icon: BookOpen });
   }
 

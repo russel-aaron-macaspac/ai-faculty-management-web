@@ -32,6 +32,11 @@ ACADEMIC_TERM_NOTIFICATIONS=off
 ```
 
 Any other value, or leaving it unset, keeps the announcement on. The audit log entry is recorded either way. Restart the server after changing it.
+
+## Program-chair curricula
+
+Program chairs manage year-specific curricula at `/dashboard/program-chair/curriculum`. They can scan PDF/image uploads with in-browser OCR, correct or add extracted subjects before saving, or copy a curriculum from a prior year. Curriculum entries link to the existing `subjects` table and retain year-specific details; new subjects are created for the chair's department. Apply `database/migrations/20261214_program_curricula.sql` and `database/migrations/20261214b_program_curriculum_subject_links.sql` before using this feature.
+
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
 ## Getting Started
