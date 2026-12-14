@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { isEmailSuppressed } from './emailSuppression';
 
 const OFFICE_ROLE_ALIASES = {
   'Dominican Learning Resource Center': ['dlrc'],
@@ -38,7 +39,7 @@ async function sendEmailNotifications(recipients, { title, message }) {
   const validRecipients = [...new Set(
     recipients
       .map((recipient) => String(recipient.email ?? '').trim())
-      .filter((email) => EMAIL_PATTERN.test(email))
+      .filter((email) => EMAIL_PATTERN.test(email) && !isEmailSuppressed(email))
   )];
 
   if (validRecipients.length === 0) return;
@@ -79,6 +80,9 @@ export async function sendAccountCredentialsEmail({ email, name, role, temporary
   }
   if (!EMAIL_PATTERN.test(String(email ?? '').trim())) {
     return { sent: false, reason: 'Recipient email is invalid.' };
+  }
+  if (isEmailSuppressed(email)) {
+    return { sent: false, reason: 'Email is turned off for this account.' };
   }
 
   const transporter = nodemailer.createTransport({

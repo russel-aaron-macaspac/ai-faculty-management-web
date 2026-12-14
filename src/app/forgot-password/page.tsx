@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { getSupabaseBrowserClient } from '@/lib/supabase/browser-client';
+import { isEmailSuppressed } from '@/lib/emailSuppression';
 
 const schema = z.object({ email: z.string().trim().email('Enter a valid school email address.') });
 
@@ -18,6 +19,12 @@ export default function ForgotPasswordPage() {
   const form = useForm<z.infer<typeof schema>>({ resolver: zodResolver(schema), defaultValues: { email: '' } });
 
   const onSubmit = async ({ email }: z.infer<typeof schema>) => {
+    // Accounts with email turned off get the same answer, but no reset email is sent.
+    if (isEmailSuppressed(email)) {
+      form.clearErrors('root');
+      form.setError('root', { type: 'success', message: 'If an account exists for that email, a reset link is on its way.' });
+      return;
+    }
     try {
       const response = await fetch('/api/auth/forgot-password', {
         method: 'POST',
